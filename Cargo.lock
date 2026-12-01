@@ -1795,8 +1795,6 @@ dependencies = [
  "parking_lot 0.13.0",
  "regex",
  "rust-embed",
- "semver",
- "serde",
  "serde_json",
  "stdext",
  "tracing-error",
@@ -2787,7 +2785,6 @@ name = "oak_r_process"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "log",
  "tempfile",
 ]
 
@@ -2827,14 +2824,12 @@ dependencies = [
  "log",
  "oak_core",
  "oak_index_vec",
- "oak_package_metadata",
  "oak_semantic",
  "rustc-hash",
  "salsa",
  "serde",
  "smallvec",
  "stdext",
- "tempfile",
  "url",
 ]
 

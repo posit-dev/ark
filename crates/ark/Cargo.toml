@@ -86,7 +86,6 @@ tree-sitter-r.workspace = true
 url.workspace = true
 uuid.workspace = true
 walkdir.workspace = true
-winsafe.workspace = true
 yaml-rust2.workspace = true
 
 [dev-dependencies]
@@ -118,3 +117,6 @@ license = "TODO"
 
 [target.'cfg(unix)'.dependencies]
 xdg.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winsafe.workspace = true
