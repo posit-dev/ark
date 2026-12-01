@@ -423,17 +423,17 @@ fn collect_scripts(root: &Path, package_dirs: &[PathBuf]) -> Vec<FileEntry> {
 }
 
 /// The file's last-modification time as a [`FileRevision`], or
-/// [`FileRevision::zero`] if the metadata can't be read. A zero revision means
-/// the next `source_text` still reads disk, it just doesn't get re-invalidated
-/// until a real mtime lands.
+/// [`FileRevision::zero`] if the metadata or mtime can't be read. A zero
+/// revision means the next `source_text` still reads disk, it just doesn't get
+/// re-invalidated until a real mtime lands.
 ///
-/// We go through `filetime::FileTime::from_last_modification_time` rather than
-/// `std::fs::Metadata::modified` to match ty: `FileTime` carries signed
-/// seconds, so a pre-epoch mtime stays distinct instead of collapsing onto the
-/// `zero()` sentinel the way a `SystemTime` before `UNIX_EPOCH` would.
+/// We convert the `SystemTime` through `filetime::FileTime` to match ty:
+/// `FileTime` carries signed seconds, so a pre-epoch mtime stays distinct
+/// instead of collapsing onto the `zero()` sentinel.
 pub(crate) fn file_revision(path: &Path) -> FileRevision {
     fs::metadata(path)
-        .map(|metadata| FileRevision::from(FileTime::from_last_modification_time(&metadata)))
+        .and_then(|metadata| metadata.modified())
+        .map(|modified| FileRevision::from(FileTime::from_system_time(modified)))
         .unwrap_or_else(|_| FileRevision::zero())
 }
 

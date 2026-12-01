@@ -2,10 +2,10 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
+use std::time::UNIX_EPOCH;
 
 use aether_path::FilePath;
-use filetime::set_file_mtime;
-use filetime::FileTime;
 use oak_db::DbInputs;
 use oak_db::OakDatabase;
 use oak_db::Root;
@@ -639,7 +639,7 @@ fn test_rescan_refreshes_revision_of_known_file() {
     // Use a distinct mtime so the rescan detects the write on filesystems with
     // coarse timestamp granularity.
     fs::write(&fs_path, "x <- 2\n").unwrap();
-    set_file_mtime(&fs_path, FileTime::from_unix_time(1_000_000_000, 0)).unwrap();
+    set_mtime(&fs_path, 1_000_000_000);
     assert_eq!(file.source_text(&db).as_str(), "x <- 1\n");
 
     rescan_workspace_root(&mut db, root);
@@ -747,7 +747,13 @@ fn test_watcher_reblip_same_mtime_does_not_bump_salsa_revision() {
     // next `source_text` re-reads. Set the mtime explicitly rather than trust
     // the filesystem's mtime granularity to notice a back-to-back write.
     fs::write(&fs_path, "x <- 2\n").unwrap();
-    set_file_mtime(&fs_path, FileTime::from_unix_time(1_000_000_000, 0)).unwrap();
+    set_mtime(&fs_path, 1_000_000_000);
     add_watched_file(&mut db, path);
     assert!(salsa_revision(&db) > before);
+}
+
+fn set_mtime(path: &Path, unix_seconds: u64) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(unix_seconds))
+        .unwrap();
 }
