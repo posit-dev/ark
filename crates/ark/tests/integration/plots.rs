@@ -933,10 +933,46 @@ fn test_render_png_in_pixels() {
     );
 }
 
-/// An inch-sized SVG render succeeds and the SVG is sized in points.
+/// Extract the `viewBox` numbers from base64-encoded SVG data. The `viewBox`
+/// is in points for both of Ark's SVG devices. Cairo writes it as
+/// `viewBox="0 0 522 396"` and svglite as `viewBox='0 0 522.00 396.00'`, and
+/// unlike `width` and `height` (which older Cairo writes without a unit) its
+/// numbers don't vary with the device's version.
+fn svg_view_box(base64_data: &str) -> Vec<f64> {
+    let bytes = BASE64_STANDARD
+        .decode(base64_data)
+        .or_else(|_| BASE64_STANDARD_NO_PAD.decode(base64_data))
+        .expect("Failed to decode base64 SVG data");
+    let text = String::from_utf8_lossy(&bytes);
+    let start = text.find("viewBox=").expect("SVG has a viewBox");
+    let rest = &text[start + "viewBox=".len()..];
+    let quote = rest.chars().next().expect("viewBox value");
+    let rest = &rest[quote.len_utf8()..];
+    let close = rest.find(quote).expect("viewBox value end");
+    rest[..close]
+        .split_whitespace()
+        .map(|n| n.parse::<f64>().expect("viewBox number"))
+        .collect()
+}
+
+/// An inch-sized SVG render produces a page of exactly that size, regardless
+/// of the pixel ratio, and reports no pixel settings.
 #[test]
 fn test_render_svg_in_inches() {
     let frontend = DummyArkFrontend::lock();
+
+    // R draws SVGs with svglite if it's installed, or else with Cairo, which
+    // a machine may lack (the CRAN build of R for macOS needs XQuartz for it).
+    let mut has_svg_device = false;
+    frontend.execute_request(
+        "isTRUE(capabilities('cairo')) || requireNamespace('svglite', quietly = TRUE)",
+        |result| has_svg_device = result == "[1] TRUE",
+    );
+    if !has_svg_device {
+        eprintln!("Skipping: R has neither Cairo nor svglite to draw an SVG");
+        return;
+    }
+
     frontend.open_ui_comm();
 
     frontend.send_execute_request("plot(1:10)", ExecuteRequestOptions::default());
@@ -952,24 +988,15 @@ fn test_render_svg_in_inches() {
         }),
     );
 
-    let reply: PlotBackendReply = serde_json::from_value(reply).unwrap();
-    let PlotBackendReply::RenderReply(result) = reply else {
-        panic!("Expected RenderReply, got {reply:?}");
+    let Ok(PlotBackendReply::RenderReply(result)) =
+        serde_json::from_value::<PlotBackendReply>(reply.clone())
+    else {
+        panic!("Expected RenderReply, got {reply}");
     };
     assert!(result.settings.is_none());
 
-    let bytes = BASE64_STANDARD
-        .decode(&result.data)
-        .or_else(|_| BASE64_STANDARD_NO_PAD.decode(&result.data))
-        .expect("Failed to decode base64 SVG data");
-    let svg = String::from_utf8_lossy(&bytes);
     // 7.25 x 5.5 in at 72 pt/in
-    assert!(
-        svg.contains("width=\"522pt\""),
-        "Unexpected SVG header: {}",
-        &svg[..svg.len().min(300)]
-    );
-    assert!(svg.contains("height=\"396pt\""));
+    assert_eq!(svg_view_box(&result.data), vec![0.0, 0.0, 522.0, 396.0]);
 }
 
 /// Inch sizes are only meaningful for vector formats, so a raster render in
