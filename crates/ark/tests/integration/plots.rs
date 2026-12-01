@@ -1,5 +1,6 @@
 use amalthea::comm::base_comm::JsonRpcErrorCode;
 use amalthea::comm::plot_comm::PlotBackendReply;
+use amalthea::comm::plot_comm::PlotSize;
 use amalthea::fixtures::dummy_frontend::ExecuteRequestOptions;
 use amalthea::wire::execute_request::ExecuteRequestPositron;
 use amalthea::wire::execute_request::JupyterPositronLocation;
@@ -849,6 +850,154 @@ fn test_render_intrinsic_size_uses_high_dpi() {
     assert_eq!((width, height), (768, 384));
 }
 
+/// Extract the `/MediaBox` numbers from base64-encoded PDF data.
+fn pdf_media_box(base64_data: &str) -> Vec<f64> {
+    let bytes = BASE64_STANDARD
+        .decode(base64_data)
+        .or_else(|_| BASE64_STANDARD_NO_PAD.decode(base64_data))
+        .expect("Failed to decode base64 PDF data");
+    let text = String::from_utf8_lossy(&bytes);
+    let start = text.find("/MediaBox").expect("PDF has a /MediaBox");
+    let rest = &text[start + "/MediaBox".len()..];
+    let open = rest.find('[').expect("MediaBox array start");
+    let close = rest.find(']').expect("MediaBox array end");
+    rest[open + 1..close]
+        .split_whitespace()
+        .map(|n| n.parse::<f64>().expect("MediaBox number"))
+        .collect()
+}
+
+/// An inch-sized PDF render produces a page of exactly that size, regardless
+/// of the pixel ratio, and reports no pixel settings.
+#[test]
+fn test_render_pdf_in_inches() {
+    let frontend = DummyArkFrontend::lock();
+    frontend.open_ui_comm();
+
+    frontend.send_execute_request("plot(1:10)", ExecuteRequestOptions::default());
+    let plot_comm_id = recv_plot_comm_open(&frontend);
+
+    let reply = render_plot(
+        &frontend,
+        &plot_comm_id,
+        serde_json::json!({
+            "size": { "width": 7.25, "height": 5.5, "unit": "inches" },
+            "pixel_ratio": 2.0,
+            "format": "pdf",
+        }),
+    );
+
+    let reply: PlotBackendReply = serde_json::from_value(reply).unwrap();
+    let PlotBackendReply::RenderReply(result) = reply else {
+        panic!("Expected RenderReply, got {reply:?}");
+    };
+    assert!(result.settings.is_none());
+
+    // 7.25 x 5.5 in at 72 pt/in
+    assert_eq!(pdf_media_box(&result.data), vec![0.0, 0.0, 522.0, 396.0]);
+}
+
+/// A pixel-sized render goes through the `RenderSize` pixel arm: the image is
+/// scaled by the pixel ratio and the settings report the logical size.
+#[test]
+fn test_render_png_in_pixels() {
+    let frontend = DummyArkFrontend::lock();
+    frontend.open_ui_comm();
+
+    frontend.send_execute_request("plot(1:10)", ExecuteRequestOptions::default());
+    let plot_comm_id = recv_plot_comm_open(&frontend);
+
+    let reply = render_plot(
+        &frontend,
+        &plot_comm_id,
+        serde_json::json!({
+            "size": { "width": 400, "height": 300, "unit": "pixels" },
+            "pixel_ratio": 2.0,
+            "format": "png",
+        }),
+    );
+
+    let reply: PlotBackendReply = serde_json::from_value(reply).unwrap();
+    let PlotBackendReply::RenderReply(result) = reply else {
+        panic!("Expected RenderReply, got {reply:?}");
+    };
+    assert_eq!(png_dimensions(&result.data), (800, 600));
+
+    let settings = result.settings.expect("pixel renders report settings");
+    assert_eq!(
+        settings.size,
+        Some(PlotSize {
+            width: 400,
+            height: 300
+        })
+    );
+}
+
+/// An inch-sized SVG render succeeds and the SVG is sized in points.
+#[test]
+fn test_render_svg_in_inches() {
+    let frontend = DummyArkFrontend::lock();
+    frontend.open_ui_comm();
+
+    frontend.send_execute_request("plot(1:10)", ExecuteRequestOptions::default());
+    let plot_comm_id = recv_plot_comm_open(&frontend);
+
+    let reply = render_plot(
+        &frontend,
+        &plot_comm_id,
+        serde_json::json!({
+            "size": { "width": 7.25, "height": 5.5, "unit": "inches" },
+            "pixel_ratio": 2.0,
+            "format": "svg",
+        }),
+    );
+
+    let reply: PlotBackendReply = serde_json::from_value(reply).unwrap();
+    let PlotBackendReply::RenderReply(result) = reply else {
+        panic!("Expected RenderReply, got {reply:?}");
+    };
+    assert!(result.settings.is_none());
+
+    let bytes = BASE64_STANDARD
+        .decode(&result.data)
+        .or_else(|_| BASE64_STANDARD_NO_PAD.decode(&result.data))
+        .expect("Failed to decode base64 SVG data");
+    let svg = String::from_utf8_lossy(&bytes);
+    // 7.25 x 5.5 in at 72 pt/in
+    assert!(
+        svg.contains("width=\"522pt\""),
+        "Unexpected SVG header: {}",
+        &svg[..svg.len().min(300)]
+    );
+    assert!(svg.contains("height=\"396pt\""));
+}
+
+/// Inch sizes are only meaningful for vector formats, so a raster render in
+/// inches is answered with an error rather than a plot.
+#[test]
+fn test_render_inches_rejects_raster() {
+    let frontend = DummyArkFrontend::lock();
+    frontend.open_ui_comm();
+
+    frontend.send_execute_request("plot(1:10)", ExecuteRequestOptions::default());
+    let plot_comm_id = recv_plot_comm_open(&frontend);
+
+    let reply = render_plot(
+        &frontend,
+        &plot_comm_id,
+        serde_json::json!({
+            "size": { "width": 7.25, "height": 5.5, "unit": "inches" },
+            "pixel_ratio": 1.0,
+            "format": "png",
+        }),
+    );
+
+    let message = reply["error"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("Expected an error reply, got {reply:?}"));
+    assert!(message.contains("inches"), "Unexpected error: {message}");
+}
+
 /// A plot area too small for the plot's margins replies with the
 /// `PlotTooSmall` error code, so the frontend can say so. posit-dev/positron#17441
 #[test]
@@ -863,7 +1012,31 @@ fn test_render_too_small_replies_with_plot_too_small_code() {
         &frontend,
         &plot_comm_id,
         serde_json::json!({
-            "size": { "width": 20, "height": 20 }, "pixel_ratio": 1.0, "format": "png"
+            "size": { "width": 20, "height": 20, "unit": "pixels" }, "pixel_ratio": 1.0, "format": "png"
+        }),
+    );
+
+    assert_eq!(
+        reply["error"]["code"],
+        JsonRpcErrorCode::PlotTooSmall as i64
+    );
+}
+
+/// A page in inches too small for the plot's margins also replies with the
+/// `PlotTooSmall` error code.
+#[test]
+fn test_render_too_small_in_inches_replies_with_plot_too_small_code() {
+    let frontend = DummyArkFrontend::lock();
+    frontend.open_ui_comm();
+
+    frontend.send_execute_request("plot(1:10)", ExecuteRequestOptions::default());
+    let plot_comm_id = recv_plot_comm_open(&frontend);
+
+    let reply = render_plot(
+        &frontend,
+        &plot_comm_id,
+        serde_json::json!({
+            "size": { "width": 0.5, "height": 0.5, "unit": "inches" }, "pixel_ratio": 1.0, "format": "pdf"
         }),
     );
 
@@ -890,7 +1063,7 @@ fn test_render_too_small_in_german_session_replies_with_plot_too_small_code() {
         &frontend,
         &plot_comm_id,
         serde_json::json!({
-            "size": { "width": 20, "height": 20 }, "pixel_ratio": 1.0, "format": "png"
+            "size": { "width": 20, "height": 20, "unit": "pixels" }, "pixel_ratio": 1.0, "format": "png"
         }),
     );
 
@@ -913,7 +1086,7 @@ fn test_render_too_large_replies_with_internal_error() {
         &frontend,
         &plot_comm_id,
         serde_json::json!({
-            "size": { "width": 60000, "height": 60000 }, "pixel_ratio": 1.0, "format": "png"
+            "size": { "width": 60000, "height": 60000, "unit": "pixels" }, "pixel_ratio": 1.0, "format": "png"
         }),
     );
 

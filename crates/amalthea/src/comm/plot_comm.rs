@@ -69,6 +69,21 @@ pub struct PlotSize {
 	pub width: i64
 }
 
+/// The requested size of a rendered plot, with its unit
+#[derive(Copy, Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct RenderSize {
+	/// The width of the plot, in the given unit. Pixel sizes are integers.
+	pub width: f64,
+
+	/// The height of the plot, in the given unit. Pixel sizes are integers.
+	pub height: f64,
+
+	/// The unit of measurement of the plot's dimensions. Inches are valid
+	/// only for vector formats (svg, pdf); the pixel_ratio does not scale an
+	/// inch size.
+	pub unit: PlotUnit
+}
+
 /// The origin (source) of a plot
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PlotOrigin {
@@ -150,9 +165,9 @@ pub enum PlotRenderFormat {
 /// Parameters for the Render method.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct RenderParams {
-	/// The requested size of the plot. If not provided, the plot will be
-	/// rendered at its intrinsic size.
-	pub size: Option<PlotSize>,
+	/// The requested size of the plot, with its unit. If not provided, the
+	/// plot will be rendered at its intrinsic size.
+	pub size: Option<RenderSize>,
 
 	/// The pixel ratio of the display device
 	pub pixel_ratio: f64,
