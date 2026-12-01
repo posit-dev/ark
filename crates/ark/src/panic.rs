@@ -314,7 +314,7 @@ mod tests {
             assert!(recovers_panic());
             panic!("harness panic");
         });
-        let Err(payload) = result else {
+        let Some(payload) = result.err() else {
             panic!("Expected a panic payload");
         };
         assert_eq!(message(&payload), "harness panic");
@@ -349,7 +349,7 @@ mod tests {
     #[test]
     fn test_catch_unwind_payload_preserves_panic_payload() {
         let result = catch_unwind_payload(Recovery::Always, || panic!("oh no"));
-        let Err(payload) = result else {
+        let Some(payload) = result.err() else {
             panic!("Expected a panic payload");
         };
         assert_eq!(message(&payload), "oh no");
@@ -370,7 +370,7 @@ mod tests {
     #[tokio::test]
     async fn test_catch_unwind_async_payload_preserves_panic_payload() {
         let result = catch_unwind_async_payload(Recovery::Always, async { panic!("oh no") }).await;
-        let Err(payload) = result else {
+        let Some(payload) = result.err() else {
             panic!("Expected a panic payload");
         };
         assert_eq!(message(&payload), "oh no");
@@ -389,7 +389,7 @@ mod tests {
         })
         .await;
 
-        let Err(payload) = result else {
+        let Some(payload) = result.err() else {
             panic!("Expected a cancellation payload");
         };
         assert!(payload.is::<salsa::Cancelled>());
