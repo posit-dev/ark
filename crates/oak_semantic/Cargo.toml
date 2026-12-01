@@ -14,13 +14,12 @@ rust-version.workspace = true
 [features]
 salsa = ["dep:salsa"]
 serde = ["dep:serde"]
-testing = ["dep:tempfile"]
+testing = []
 
 [lints]
 workspace = true
 
 [dependencies]
-aether_parser.workspace = true
 aether_syntax.workspace = true
 anyhow.workspace = true
 biome_rowan.workspace = true
@@ -29,7 +28,6 @@ itertools.workspace = true
 log.workspace = true
 oak_core.workspace = true
 oak_index_vec.workspace = true
-oak_package_metadata.workspace = true
 rustc-hash.workspace = true
 smallvec.workspace = true
 stdext.workspace = true
@@ -43,10 +41,6 @@ optional = true
 workspace = true
 optional = true
 
-[dependencies.tempfile]
-workspace = true
-optional = true
-
 [dev-dependencies]
+aether_parser.workspace = true
 oak_semantic = { workspace = true, features = ["testing"] }
-tempfile.workspace = true

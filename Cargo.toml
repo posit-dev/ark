@@ -109,7 +109,6 @@ rustc-hash = "2.1.2"
 salsa = { version = "0.28.0", features = ["compact_str"] }
 salsa-macros = "0.28.0"
 scraper = "0.29.0"
-semver = "1.0.28"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["preserve_order"] }
 serde_repr = "0.1.20"
