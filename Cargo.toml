@@ -131,7 +131,7 @@ tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-error = "0.2.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-tree-sitter = "0.24.7"
+tree-sitter = "0.26.13"
 tree-sitter-r = { git = "https://github.com/r-lib/tree-sitter-r", rev = "d459b97a9a11dd81643ab674938bede2874663b0" }
 ureq = "3.3.0"
 url = "2.5.8"
