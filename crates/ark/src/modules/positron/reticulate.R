@@ -149,8 +149,8 @@ info = {
 
 # Show matplotlib figures made from R in the Plots pane instead of a native
 # window (posit-dev/positron#6837). Like RStudio's `SessionReticulate.R`, render
-# with `agg` and draw the image on the R device. reticulate runs these hooks on
-# the first import of each module, but only for imports on the main thread.
+# with `agg` and draw the image on the R device. reticulate runs these hooks once
+# per module, on R's main thread.
 local({
     for (module in c("matplotlib", "matplotlib.pyplot", "matplotlib.pylab")) {
         setHook(
@@ -161,10 +161,9 @@ local({
 })
 
 reticulate_matplotlib_on_load <- function() {
-    # Respect a backend the user chose explicitly. The Positron Python kernel
-    # sets `MPLBACKEND` for its own console, which does not apply to R.
-    backend <- Sys.getenv("MPLBACKEND")
-    if (nzchar(backend) && !startsWith(backend, "module://positron.")) {
+    # Keep a backend set by the user or by a running Python console, which
+    # would stop plotting if we switched the shared backend to `agg`.
+    if (nzchar(Sys.getenv("MPLBACKEND"))) {
         return(invisible())
     }
 
@@ -196,7 +195,7 @@ reticulate_matplotlib_on_load <- function() {
 }
 
 # Replaces `module.show()` so calls from R's main thread draw on the R device.
-# Other threads, such as the reticulate Python console, keep the original.
+# Other threads, and other backends chosen later, keep the original.
 reticulate_matplotlib_wrap_show <- function(module) {
     if (reticulate::py_has_attr(module$show, "_positron_original_show")) {
         return(invisible())
@@ -208,9 +207,11 @@ reticulate_matplotlib_wrap_show <- function(module) {
         "
 def wrap_show(original_show, r_show):
     import threading
+    import matplotlib
 
     def show(*args, **kwargs):
-        if threading.current_thread() is threading.main_thread():
+        on_main = threading.current_thread() is threading.main_thread()
+        if on_main and matplotlib.get_backend().lower() == 'agg':
             return r_show()
         return original_show(*args, **kwargs)
     show.__doc__ = original_show.__doc__
@@ -227,6 +228,10 @@ def wrap_show(original_show, r_show):
 reticulate_matplotlib_show <- function() {
     plt <- reticulate::import("matplotlib.pyplot", convert = FALSE)
     np <- reticulate::import("numpy", convert = FALSE)
+    agg <- reticulate::import(
+        "matplotlib.backends.backend_agg",
+        convert = FALSE
+    )
 
     numbers <- reticulate::py_to_r(plt$get_fignums())
     if (length(numbers) == 0) {
@@ -244,8 +249,10 @@ reticulate_matplotlib_show <- function() {
         figure <- plt$figure(number)
         figure$set_size_inches(size[[1]], size[[2]])
         figure$set_dpi(dpi)
-        figure$canvas$draw()
-        pixels <- reticulate::py_to_r(np$asarray(figure$canvas$buffer_rgba()))
+        # Figures made under another backend have no pixel buffer of their own.
+        canvas <- agg$FigureCanvasAgg(figure)
+        canvas$draw()
+        pixels <- reticulate::py_to_r(np$asarray(canvas$buffer_rgba()))
         plt$close(figure)
 
         image <- grDevices::as.raster(pixels, max = 255L)
