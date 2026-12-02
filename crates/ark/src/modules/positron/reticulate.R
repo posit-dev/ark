@@ -146,3 +146,131 @@ info = {
 .ps.rpc.reticulate_id <- function() {
     .ps.Call("ps_reticulate_id")
 }
+
+# Show matplotlib figures made from R in the Plots pane instead of a native
+# window (posit-dev/positron#6837). Like RStudio's `SessionReticulate.R`, render
+# with `agg` and draw the image on the R device. reticulate runs these hooks on
+# the first import of each module, but only for imports on the main thread.
+local({
+    for (module in c("matplotlib", "matplotlib.pyplot", "matplotlib.pylab")) {
+        setHook(
+            paste("reticulate", module, "load", sep = "::"),
+            function(...) reticulate_matplotlib_on_load()
+        )
+    }
+})
+
+reticulate_matplotlib_on_load <- function() {
+    # Respect a backend the user chose explicitly. The Positron Python kernel
+    # sets `MPLBACKEND` for its own console, which does not apply to R.
+    backend <- Sys.getenv("MPLBACKEND")
+    if (nzchar(backend) && !startsWith(backend, "module://positron.")) {
+        return(invisible())
+    }
+
+    # reticulate's knitr engine manages matplotlib output itself.
+    if (isTRUE(getOption("knitr.in.progress"))) {
+        return(invisible())
+    }
+
+    sys <- reticulate::import("sys", convert = TRUE)
+    modules <- names(sys$modules)
+
+    if ("matplotlib" %in% modules) {
+        matplotlib <- reticulate::import("matplotlib", convert = FALSE)
+        if ("matplotlib.pyplot" %in% modules) {
+            matplotlib$pyplot$switch_backend("agg")
+        } else {
+            matplotlib$use("agg", force = TRUE)
+        }
+    }
+
+    for (module in c("matplotlib.pyplot", "matplotlib.pylab")) {
+        if (module %in% modules) {
+            reticulate_matplotlib_wrap_show(reticulate::import(
+                module,
+                convert = FALSE
+            ))
+        }
+    }
+
+    invisible()
+}
+
+# Replaces `module.show()` with a function that draws open figures on the R
+# device when called from R's main thread. Calls from other threads, such as
+# the Python console that reticulate runs on a background thread, still use
+# the original `show()`, because R code can only run on the main thread.
+reticulate_matplotlib_wrap_show <- function(module) {
+    if (reticulate::py_has_attr(module$show, "_positron_original_show")) {
+        return(invisible())
+    }
+
+    helpers <- reticulate::py_run_string(
+        local = TRUE,
+        convert = FALSE,
+        "
+def wrap_show(original_show, r_show):
+    import threading
+
+    def show(*args, **kwargs):
+        if threading.current_thread() is threading.main_thread():
+            return r_show()
+        return original_show(*args, **kwargs)
+    show.__doc__ = original_show.__doc__
+    show._positron_original_show = original_show
+    return show
+"
+    )
+
+    module$show <- helpers$wrap_show(module$show, reticulate_matplotlib_show)
+    invisible()
+}
+
+# Draws each open matplotlib figure on the current R device, then closes it.
+reticulate_matplotlib_show <- function() {
+    plt <- reticulate::import("matplotlib.pyplot", convert = FALSE)
+    np <- reticulate::import("numpy", convert = FALSE)
+
+    numbers <- reticulate::py_to_r(plt$get_fignums())
+    if (length(numbers) == 0) {
+        return(invisible())
+    }
+
+    # Opens a device if none is open, so the figure gets the device size.
+    size <- grDevices::dev.size(units = "in")
+
+    # Render at twice the default resolution so the image is sharp on
+    # high-DPI screens. The pixel ratio of the Plots pane is not known here.
+    dpi <- default_resolution_in_pixels_per_inch() * 2
+
+    for (number in numbers) {
+        figure <- plt$figure(number)
+        figure$set_size_inches(size[[1]], size[[2]])
+        figure$set_dpi(dpi)
+        figure$canvas$draw()
+        pixels <- reticulate::py_to_r(np$asarray(figure$canvas$buffer_rgba()))
+        plt$close(figure)
+
+        image <- grDevices::as.raster(pixels, max = 255L)
+        reticulate_draw_raster(image)
+    }
+
+    invisible()
+}
+
+reticulate_draw_raster <- function(image) {
+    old <- graphics::par(
+        xaxt = "n",
+        yaxt = "n",
+        xaxs = "i",
+        yaxs = "i",
+        mar = c(0, 0, 0, 0),
+        oma = c(0, 0, 0, 0),
+        xpd = NA
+    )
+    on.exit(graphics::par(old), add = TRUE)
+
+    graphics::plot.new()
+    graphics::rasterImage(image, 0, 0, 1, 1)
+}
