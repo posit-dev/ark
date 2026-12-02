@@ -7,10 +7,10 @@
 use std::rc::Rc;
 
 use amalthea::comm::plot_comm::IntrinsicSize;
-use amalthea::comm::plot_comm::PlotRenderSettings;
 use amalthea::wire::execute_request::CodeLocation;
 
 use crate::console::Console;
+use crate::plots::graphics_device::RenderSettings;
 
 impl Console {
     /// Push execution context to the graphics device when an execute request starts.
@@ -22,7 +22,7 @@ impl Console {
         execution_id: String,
         code: String,
         code_location: Option<CodeLocation>,
-        render_settings: Option<PlotRenderSettings>,
+        render_settings: Option<RenderSettings>,
         intrinsic_size: Option<IntrinsicSize>,
     ) {
         self.device_context().set_execution_context(
