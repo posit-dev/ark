@@ -187,20 +187,16 @@ reticulate_matplotlib_on_load <- function() {
 
     for (module in c("matplotlib.pyplot", "matplotlib.pylab")) {
         if (module %in% modules) {
-            reticulate_matplotlib_wrap_show(reticulate::import(
-                module,
-                convert = FALSE
-            ))
+            imported <- reticulate::import(module, convert = FALSE)
+            reticulate_matplotlib_wrap_show(imported)
         }
     }
 
     invisible()
 }
 
-# Replaces `module.show()` with a function that draws open figures on the R
-# device when called from R's main thread. Calls from other threads, such as
-# the Python console that reticulate runs on a background thread, still use
-# the original `show()`, because R code can only run on the main thread.
+# Replaces `module.show()` so calls from R's main thread draw on the R device.
+# Other threads, such as the reticulate Python console, keep the original.
 reticulate_matplotlib_wrap_show <- function(module) {
     if (reticulate::py_has_attr(module$show, "_positron_original_show")) {
         return(invisible())
