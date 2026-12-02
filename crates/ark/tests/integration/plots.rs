@@ -1081,6 +1081,109 @@ fn test_plot_option_overrides_output_width_default() {
     frontend.recv_shell_execute_reply();
 }
 
+/// Test that the `ark.plot.height` option overrides the default figure height
+/// used in inline output, with the width keeping its default.
+#[test]
+fn test_plot_height_option_overrides_output_width_default() {
+    let frontend = DummyArkFrontend::lock();
+
+    frontend.execute_request_invisibly("options(ark.plot.height = 3)");
+
+    let code = "plot(1:10)";
+    frontend.send_execute_request(code, ExecuteRequestOptions {
+        positron: Some(ExecuteRequestPositron {
+            output_width_px: Some(600.0),
+            ..Default::default()
+        }),
+        ..ExecuteRequestOptions::default()
+    });
+    frontend.recv_iopub_busy();
+    frontend.recv_iopub_execute_input();
+
+    let display = frontend.recv_iopub_display_data_content();
+    let png_data = display.data["image/png"]
+        .as_str()
+        .expect("display_data should contain image/png");
+    let (width, height) = png_dimensions(png_data);
+
+    // 7 inches (default) * DPI, 3 inches (option) * DPI
+    assert_eq!(width, (7.0 * DEFAULT_DPI).round() as u32);
+    assert_eq!(height, (3.0 * DEFAULT_DPI).round() as u32);
+
+    frontend.recv_iopub_idle();
+    frontend.recv_shell_execute_reply();
+}
+
+/// Test that a cell's fig-width/fig-height win over the session-wide
+/// `ark.plot.width`/`ark.plot.height` options (posit-dev/positron#15287).
+#[test]
+fn test_plot_fig_size_metadata_overrides_plot_options() {
+    let frontend = DummyArkFrontend::lock();
+
+    frontend.execute_request_invisibly("options(ark.plot.width = 10, ark.plot.height = 8)");
+
+    let code = "plot(1:10)";
+    frontend.send_execute_request(code, ExecuteRequestOptions {
+        positron: Some(ExecuteRequestPositron {
+            fig_width: Some(2.0),
+            fig_height: Some(2.0),
+            output_width_px: Some(600.0),
+            ..Default::default()
+        }),
+        ..ExecuteRequestOptions::default()
+    });
+    frontend.recv_iopub_busy();
+    frontend.recv_iopub_execute_input();
+
+    let display = frontend.recv_iopub_display_data_content();
+    let png_data = display.data["image/png"]
+        .as_str()
+        .expect("display_data should contain image/png");
+    let (width, height) = png_dimensions(png_data);
+
+    // 2 inches * DPI on both sides, ignoring the options
+    assert_eq!(width, (2.0 * DEFAULT_DPI).round() as u32);
+    assert_eq!(height, (2.0 * DEFAULT_DPI).round() as u32);
+
+    frontend.recv_iopub_idle();
+    frontend.recv_shell_execute_reply();
+}
+
+/// Test that a lone fig-width wins over `ark.plot.width`, while the height
+/// comes from `ark.plot.height` rather than the Quarto default
+/// (posit-dev/positron#15287).
+#[test]
+fn test_plot_lone_fig_width_metadata_with_plot_options() {
+    let frontend = DummyArkFrontend::lock();
+
+    frontend.execute_request_invisibly("options(ark.plot.width = 10, ark.plot.height = 3)");
+
+    let code = "plot(1:10)";
+    frontend.send_execute_request(code, ExecuteRequestOptions {
+        positron: Some(ExecuteRequestPositron {
+            fig_width: Some(2.0),
+            output_width_px: Some(600.0),
+            ..Default::default()
+        }),
+        ..ExecuteRequestOptions::default()
+    });
+    frontend.recv_iopub_busy();
+    frontend.recv_iopub_execute_input();
+
+    let display = frontend.recv_iopub_display_data_content();
+    let png_data = display.data["image/png"]
+        .as_str()
+        .expect("display_data should contain image/png");
+    let (width, height) = png_dimensions(png_data);
+
+    // 2 inches (cell) * DPI, 3 inches (option) * DPI
+    assert_eq!(width, (2.0 * DEFAULT_DPI).round() as u32);
+    assert_eq!(height, (3.0 * DEFAULT_DPI).round() as u32);
+
+    frontend.recv_iopub_idle();
+    frontend.recv_shell_execute_reply();
+}
+
 /// Test that plots without sizing metadata render at the default 800x600.
 #[test]
 fn test_plot_default_size_without_metadata() {
