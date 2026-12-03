@@ -34,6 +34,7 @@ use crate::console::Console;
 use crate::console::ConsoleOutputCapture;
 use crate::console::SessionMode;
 use crate::modules::ARK_ENVS;
+use crate::plots::graphics_device::RenderSettings;
 
 pub const UI_COMM_NAME: &str = "positron.ui";
 
@@ -163,23 +164,25 @@ impl UiComm {
         &self,
         params: DidChangePlotsRenderSettingsParams,
     ) -> anyhow::Result<()> {
+        let settings = RenderSettings::try_from(params.settings)?;
+
         // The frontend shouldn't send invalid sizes but be defensive. Sometimes
         // the plot container is in a strange state when it's hidden.
-        if params.settings.size.height <= 0 || params.settings.size.width <= 0 {
+        if settings.size.height <= 0 || settings.size.width <= 0 {
             return Err(anyhow::anyhow!(
                 "Got invalid plot render size: {size:?}",
-                size = params.settings.size,
+                size = settings.size,
             ));
         }
 
         let console = Console::get();
         let device_context = console.device_context();
-        device_context.set_prerender_settings(params.settings);
+        device_context.set_prerender_settings(settings);
 
         // Notebook plots are not sized by the Plots pane, but Positron sends
         // the pane size to notebook sessions too
         if console.session_mode() == SessionMode::Console {
-            device_context.set_pane_size(params.settings.size);
+            device_context.set_pane_size(settings.size);
         }
 
         Ok(())
