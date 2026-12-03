@@ -10,6 +10,7 @@ use amalthea::comm::plot_comm::IntrinsicSize;
 use amalthea::wire::execute_request::CodeLocation;
 
 use crate::console::Console;
+use crate::plots::graphics_device::FigSize;
 use crate::plots::graphics_device::RenderSettings;
 
 impl Console {
@@ -24,6 +25,7 @@ impl Console {
         code_location: Option<CodeLocation>,
         render_settings: Option<RenderSettings>,
         intrinsic_size: Option<IntrinsicSize>,
+        fig_size: FigSize,
     ) {
         self.device_context().set_execution_context(
             execution_id,
@@ -31,6 +33,7 @@ impl Console {
             code_location,
             render_settings,
             intrinsic_size,
+            fig_size,
         );
     }
 

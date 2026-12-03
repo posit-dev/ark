@@ -133,6 +133,10 @@ struct ExecutionContext {
     render_settings: Option<RenderSettings>,
     /// Intrinsic size from the execute request (e.g. Quarto's fig-width/fig-height in inches).
     intrinsic_size: Option<IntrinsicSize>,
+    /// The fig-width/fig-height the execute request set, before defaults
+    /// fill in a missing dimension. These take precedence over the
+    /// `ark.plot.width`/`ark.plot.height` options.
+    fig_size: FigSize,
 }
 
 /// Per-plot context captured at creation time.
@@ -333,6 +337,7 @@ impl DeviceContext {
         code_location: Option<CodeLocation>,
         render_settings: Option<RenderSettings>,
         intrinsic_size: Option<IntrinsicSize>,
+        fig_size: FigSize,
     ) {
         // Between requests the frontend may have rendered plots again at
         // other sizes, so the last pre-render may no longer be what it shows
@@ -346,6 +351,7 @@ impl DeviceContext {
             code_location,
             render_settings,
             intrinsic_size,
+            fig_size,
         });
     }
 
@@ -1166,11 +1172,19 @@ impl DeviceContext {
             format: PlotRenderFormat::Png,
         });
 
-        let width = r_option_positive_f64("ark.plot.width")
-            .map(|w| (w * DEFAULT_DPI).round() as i64)
+        // Per dimension, the cell's fig size wins over the `ark.plot.*`
+        // option, which wins over the default size in `base`
+        let width = ctx
+            .fig_size
+            .width
+            .or_else(|| r_option_positive_f64("ark.plot.width"))
+            .map(|width| (width * DEFAULT_DPI).round() as i64)
             .unwrap_or(base.size.width);
-        let height = r_option_positive_f64("ark.plot.height")
-            .map(|h| (h * DEFAULT_DPI).round() as i64)
+        let height = ctx
+            .fig_size
+            .height
+            .or_else(|| r_option_positive_f64("ark.plot.height"))
+            .map(|height| (height * DEFAULT_DPI).round() as i64)
             .unwrap_or(base.size.height);
         let pixel_ratio = r_option_positive_f64("ark.plot.pixel_ratio").unwrap_or(base.pixel_ratio);
 
@@ -1592,8 +1606,7 @@ impl FromExecuteRequest for IntrinsicSize {
 /// non-positive) dimension falls back to the Quarto default. Returns `None`
 /// when neither dimension is set.
 fn requested_fig_size(req: &ExecuteRequestPositron) -> Option<(f64, f64)> {
-    let width = req.fig_width.filter(|width| *width > 0.0);
-    let height = req.fig_height.filter(|height| *height > 0.0);
+    let FigSize { width, height } = FigSize::from_execute_request(req);
 
     if width.is_none() && height.is_none() {
         return None;
@@ -1605,13 +1618,32 @@ fn requested_fig_size(req: &ExecuteRequestPositron) -> Option<(f64, f64)> {
     ))
 }
 
-/// Compute render settings and intrinsic size from execute request metadata.
+/// The `fig-width`/`fig-height` an execute request set, in inches, with no
+/// defaults filled in. A non-positive dimension counts as unset.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FigSize {
+    width: Option<f64>,
+    height: Option<f64>,
+}
+
+impl FigSize {
+    fn from_execute_request(req: &ExecuteRequestPositron) -> Self {
+        Self {
+            width: req.fig_width.filter(|width| *width > 0.0),
+            height: req.fig_height.filter(|height| *height > 0.0),
+        }
+    }
+}
+
+/// Compute render settings, intrinsic size, and the requested fig size from
+/// execute request metadata.
 pub(crate) fn compute_plot_overrides(
     req: &ExecuteRequestPositron,
-) -> (Option<RenderSettings>, Option<IntrinsicSize>) {
+) -> (Option<RenderSettings>, Option<IntrinsicSize>, FigSize) {
     (
         RenderSettings::from_execute_request(req),
         IntrinsicSize::from_execute_request(req),
+        FigSize::from_execute_request(req),
     )
 }
 
@@ -2126,6 +2158,7 @@ mod tests {
             None,
             None,
             None,
+            FigSize::default(),
         );
 
         let ctx = dc.capture_execution_context();
@@ -2142,6 +2175,7 @@ mod tests {
             None,
             None,
             None,
+            FigSize::default(),
         );
         dc.clear_execution_context();
 
