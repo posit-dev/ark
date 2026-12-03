@@ -1035,6 +1035,32 @@ fn test_render_inches_rejects_raster() {
     assert!(message.contains("inches"), "Unexpected error: {message}");
 }
 
+/// Pixel sizes are whole pixels, so a fractional one is answered with an error
+/// rather than rounded, as it was before sizes could carry a unit.
+#[test]
+fn test_render_pixels_rejects_fractional_size() {
+    let frontend = DummyArkFrontend::lock();
+    frontend.open_ui_comm();
+
+    frontend.send_execute_request("plot(1:10)", ExecuteRequestOptions::default());
+    let plot_comm_id = recv_plot_comm_open(&frontend);
+
+    let reply = render_plot(
+        &frontend,
+        &plot_comm_id,
+        serde_json::json!({
+            "size": { "width": 400.5, "height": 300, "unit": "pixels" },
+            "pixel_ratio": 1.0,
+            "format": "png",
+        }),
+    );
+
+    let message = reply["error"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("Expected an error reply, got {reply:?}"));
+    assert!(message.contains("400.5"), "Unexpected error: {message}");
+}
+
 /// A plot area too small for the plot's margins replies with the
 /// `PlotTooSmall` error code, so the frontend can say so. posit-dev/positron#17441
 #[test]

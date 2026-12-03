@@ -656,9 +656,19 @@ impl DeviceContext {
                         width,
                         height,
                         unit: PlotUnit::Pixels,
-                    }) => PlotSize {
-                        width: width.round() as i64,
-                        height: height.round() as i64,
+                    }) => {
+                        // Pixel sizes are whole pixels, as they were when the
+                        // size was a `PlotSize` of integers
+                        if width.fract() != 0.0 || height.fract() != 0.0 {
+                            return Err(anyhow!(
+                                "Sizes in pixels must be whole numbers, got {width} x {height}"
+                            ));
+                        }
+
+                        PlotSize {
+                            width: width as i64,
+                            height: height as i64,
+                        }
                     },
                     None => {
                         // No explicit size requested — use intrinsic size if available
