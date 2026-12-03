@@ -959,30 +959,9 @@ fn svg_view_box(base64_data: &str) -> Vec<f64> {
 /// of the pixel ratio, and reports no pixel settings.
 #[test]
 fn test_render_svg_in_inches() {
+    // Draws with svglite, a required test package. Cairo's `svg()`, the
+    // fallback, needs XQuartz on macOS, so it can't be relied on in CI.
     let frontend = DummyArkFrontend::lock();
-
-    // R draws SVGs with svglite if it's installed, or else with Cairo. The
-    // CRAN build of R for macOS loads Cairo from XQuartz, so without XQuartz
-    // `svg()` opens no device and writes no file, even though
-    // `capabilities('cairo')` is `TRUE`. So try drawing one.
-    let mut has_svg_device = false;
-    frontend.execute_request(
-        "requireNamespace('svglite', quietly = TRUE) || local({
-            path <- tempfile(fileext = '.svg')
-            before <- grDevices::dev.cur()
-            suppressWarnings(try(grDevices::svg(path), silent = TRUE))
-            if (grDevices::dev.cur() == before) return(FALSE)
-            graphics::plot.new()
-            grDevices::dev.off()
-            file.exists(path)
-        })",
-        |result| has_svg_device = result == "[1] TRUE",
-    );
-    if !has_svg_device {
-        eprintln!("Skipping: R has neither svglite nor a working Cairo to draw an SVG");
-        return;
-    }
-
     frontend.open_ui_comm();
 
     frontend.send_execute_request("plot(1:10)", ExecuteRequestOptions::default());

@@ -93,6 +93,7 @@ jobs:
             renv
             rstudioapi
             S7
+            svglite
             tibble
 
       - name: Set LD_LIBRARY_PATH
