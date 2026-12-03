@@ -33,6 +33,7 @@ use amalthea::comm::plot_comm::PlotRenderSettings;
 use amalthea::comm::plot_comm::PlotResult;
 use amalthea::comm::plot_comm::PlotSize;
 use amalthea::comm::plot_comm::PlotUnit;
+use amalthea::comm::plot_comm::RenderSize;
 use amalthea::comm::plot_comm::UpdateParams;
 use amalthea::comm::ui_comm::LocatePlotPointParams;
 use amalthea::comm::ui_comm::PlotPoint;
@@ -619,7 +620,62 @@ impl DeviceContext {
 
                 let mut pixel_ratio = plot_meta.pixel_ratio;
                 let size = match plot_meta.size {
-                    Some(size) => size,
+                    Some(RenderSize {
+                        width,
+                        height,
+                        unit: PlotUnit::Inches,
+                    }) => {
+                        // Physical sizes only make sense for vector formats,
+                        // where the page is exactly `width` x `height` inches
+                        // regardless of `pixel_ratio`
+                        if !matches!(
+                            plot_meta.format,
+                            PlotRenderFormat::Svg | PlotRenderFormat::Pdf
+                        ) {
+                            return Err(anyhow!(
+                                "Sizes in inches are only supported for vector formats (svg, pdf)"
+                            ));
+                        }
+
+                        let data = match self.render_plot(
+                            id,
+                            width,
+                            height,
+                            PlotUnit::Inches,
+                            pixel_ratio,
+                            plot_meta.format,
+                        ) {
+                            Ok(data) => data,
+                            Err(err) if Self::is_too_small_error(&err) => {
+                                return Err(Self::too_small_error(id, err));
+                            },
+                            Err(err) => return Err(err),
+                        };
+
+                        return Ok(PlotBackendReply::RenderReply(PlotResult {
+                            data,
+                            mime_type: Self::get_mime_type(&plot_meta.format).to_string(),
+                            settings: None,
+                        }));
+                    },
+                    Some(RenderSize {
+                        width,
+                        height,
+                        unit: PlotUnit::Pixels,
+                    }) => {
+                        // Pixel sizes are whole pixels, as they were when the
+                        // size was a `PlotSize` of integers
+                        if width.fract() != 0.0 || height.fract() != 0.0 {
+                            return Err(anyhow!(
+                                "Sizes in pixels must be whole numbers, got {width} x {height}"
+                            ));
+                        }
+
+                        PlotSize {
+                            width: width as i64,
+                            height: height as i64,
+                        }
+                    },
                     None => {
                         // No explicit size requested — use intrinsic size if available
                         let intrinsic = self
@@ -652,14 +708,10 @@ impl DeviceContext {
                     format: plot_meta.format,
                 };
 
-                let data = match self.render_plot(id, &settings) {
+                let data = match self.render_plot_with_settings(id, &settings) {
                     Ok(data) => data,
                     Err(err) if Self::is_too_small_error(&err) => {
-                        return Err(RpcError {
-                            code: JsonRpcErrorCode::PlotTooSmall,
-                            message: format!("Plot {id} is too small to render: {err}"),
-                        }
-                        .into());
+                        return Err(Self::too_small_error(id, err));
                     },
                     Err(err) => return Err(err),
                 };
@@ -970,7 +1022,7 @@ impl DeviceContext {
             .render_settings
             .unwrap_or_else(|| self.prerender_settings.get());
 
-        let open_data = match self.render_plot(id, &settings) {
+        let open_data = match self.render_plot_with_settings(id, &settings) {
             Ok(pre_render) => {
                 let mime_type = Self::get_mime_type(&PlotRenderFormat::Png);
                 self.last_prerender
@@ -1091,7 +1143,7 @@ impl DeviceContext {
         };
 
         let mut has_pre_render = false;
-        let update_params = match self.render_plot(id, &settings) {
+        let update_params = match self.render_plot_with_settings(id, &settings) {
             Ok(pre_render) => {
                 has_pre_render = true;
                 let mime_type = Self::get_mime_type(&settings.format);
@@ -1194,7 +1246,7 @@ impl DeviceContext {
             format: base.format,
         };
 
-        let data = unwrap!(self.render_plot(id, &settings), Err(error) => {
+        let data = unwrap!(self.render_plot_with_settings(id, &settings), Err(error) => {
             return Err(anyhow!("Failed to render plot with id {id} due to: {error}."));
         });
 
@@ -1212,16 +1264,44 @@ impl DeviceContext {
         Ok((data, metadata))
     }
 
+    /// Render a plot at a pixel size
+    fn render_plot_with_settings(
+        &self,
+        id: &PlotId,
+        settings: &RenderSettings,
+    ) -> anyhow::Result<String> {
+        self.render_plot(
+            id,
+            settings.size.width as f64,
+            settings.size.height as f64,
+            PlotUnit::Pixels,
+            settings.pixel_ratio,
+            settings.format,
+        )
+    }
+
     #[tracing::instrument(level = "trace", skip(self))]
-    fn render_plot(&self, id: &PlotId, settings: &RenderSettings) -> anyhow::Result<String> {
+    fn render_plot(
+        &self,
+        id: &PlotId,
+        width: f64,
+        height: f64,
+        unit: PlotUnit,
+        pixel_ratio: f64,
+        format: PlotRenderFormat,
+    ) -> anyhow::Result<String> {
         log::trace!("Rendering plot");
 
         let image_path: String = RFunction::from(".ps.graphics.render_plot_from_recording")
             .param("id", id)
-            .param("width", RObject::try_from(settings.size.width)?)
-            .param("height", RObject::try_from(settings.size.height)?)
-            .param("pixel_ratio", settings.pixel_ratio)
-            .param("format", settings.format.to_string())
+            .param("width", width)
+            .param("height", height)
+            .param("pixel_ratio", pixel_ratio)
+            .param("format", format.to_string())
+            .param("unit", match unit {
+                PlotUnit::Pixels => "pixels",
+                PlotUnit::Inches => "inches",
+            })
             .call()?
             .try_into()
             .map_err(|err: harp::Error| anyhow!("Failed to render plot with `id` {id}: {err:?}"))?;
@@ -1237,6 +1317,16 @@ impl DeviceContext {
         let data = BASE64_STANDARD_NO_PAD.encode(buffer);
 
         Ok(data)
+    }
+
+    /// The reply for a render that failed because the plot doesn't fit the
+    /// requested size, with the `PlotTooSmall` code so the frontend can say so.
+    fn too_small_error(id: &PlotId, err: anyhow::Error) -> anyhow::Error {
+        RpcError {
+            code: JsonRpcErrorCode::PlotTooSmall,
+            message: format!("Plot {id} is too small to render: {err}"),
+        }
+        .into()
     }
 
     /// Whether a render failed because the plot doesn't fit the requested size.

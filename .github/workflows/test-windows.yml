@@ -62,6 +62,7 @@ jobs:
             renv
             rstudioapi
             S7
+            svglite
             tibble
 
       - name: Build

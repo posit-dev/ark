@@ -129,7 +129,8 @@ current_plot_id <- function() {
     width,
     height,
     pixel_ratio,
-    format
+    format,
+    unit = "pixels"
 ) {
     path <- render_path(id, format)
     recording <- get_recording(id)
@@ -142,7 +143,7 @@ current_plot_id <- function() {
     }
 
     # Replay the plot with the specified device.
-    with_graphics_device(path, width, height, pixel_ratio, format, {
+    with_graphics_device(path, width, height, pixel_ratio, format, unit, {
         suppressWarnings(grDevices::replayPlot(recording))
     })
 
@@ -170,24 +171,33 @@ current_plot_id <- function() {
 #' The device is guaranteed to close after the expression has run.
 #'
 #' @param path The file path to render output to.
-#' @param width The plot width, in pixels.
-#' @param height The plot height, in pixels.
+#' @param width The plot width, in `unit`.
+#' @param height The plot height, in `unit`.
 #' @param pixel_ratio The device pixel ratio (e.g. 1 for standard displays, 2
 #'   for retina displays)
 #' @param format The output format (and therefore graphics device) to use.
 #'   One of: `"png"`, `"svg"`, `"pdf"`, `"jpeg"`, or `"tiff"`.
+#' @param unit The unit of `width` and `height`: `"pixels"` or `"inches"`.
+#'   Inches are only valid for the vector formats `"svg"` and `"pdf"`.
 with_graphics_device <- function(
     path,
     width,
     height,
     pixel_ratio,
     format,
+    unit,
     expr
 ) {
     # Store handle to current device (i.e. us)
     old_dev <- grDevices::dev.cur()
 
-    args <- finalize_device_arguments(format, width, height, pixel_ratio)
+    args <- finalize_device_arguments(
+        format,
+        width,
+        height,
+        pixel_ratio,
+        unit
+    )
     width <- args$width
     height <- args$height
     res <- args$res
@@ -413,7 +423,26 @@ device_tiff <- function(filename, width, height, res) {
     }
 }
 
-finalize_device_arguments <- function(format, width, height, pixel_ratio) {
+finalize_device_arguments <- function(
+    format,
+    width,
+    height,
+    pixel_ratio,
+    unit = "pixels"
+) {
+    if (identical(unit, "inches")) {
+        if (format == "svg" || format == "pdf") {
+            # The size is already in the inches these devices expect, and is
+            # exact: `pixel_ratio` must not scale the page.
+            return(list(res = NULL, width = width, height = height))
+        }
+
+        stop(sprintf(
+            "Sizes in inches are only supported for vector formats, not `%s`.",
+            format
+        ))
+    }
+
     if (format == "png" || format == "jpeg" || format == "tiff") {
         # These devices require `width` and `height` in pixels, which is what
         # they are provided in already. For pixel based devices, all relevant
