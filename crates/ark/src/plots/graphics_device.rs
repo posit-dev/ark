@@ -130,7 +130,7 @@ struct ExecutionContext {
     code_location: Option<CodeLocation>,
     /// Render settings override from the execute request (e.g. Quarto sizing metadata).
     /// When `Some`, used instead of `DeviceContext::prerender_settings` for pre-rendering.
-    render_settings: Option<PlotRenderSettings>,
+    render_settings: Option<RenderSettings>,
     /// Intrinsic size from the execute request (e.g. Quarto's fig-width/fig-height in inches).
     intrinsic_size: Option<IntrinsicSize>,
     /// The fig-width/fig-height the execute request set, before defaults
@@ -182,7 +182,7 @@ pub(crate) struct DeviceContext {
     wrapped_callbacks: WrappedDeviceCallbacks,
 
     /// The settings used for pre-renderings of new plots.
-    prerender_settings: Cell<PlotRenderSettings>,
+    prerender_settings: Cell<RenderSettings>,
 
     /// The Ark graphics device. Set when the device is created, cleared when
     /// it is closed.
@@ -243,7 +243,7 @@ impl DeviceContext {
             plot_contexts: RefCell::new(HashMap::new()),
             kind_counters: RefCell::new(HashMap::new()),
             wrapped_callbacks: WrappedDeviceCallbacks::default(),
-            prerender_settings: Cell::new(PlotRenderSettings {
+            prerender_settings: Cell::new(RenderSettings {
                 size: PlotSize {
                     width: 640,
                     height: 400,
@@ -263,7 +263,7 @@ impl DeviceContext {
         }
     }
 
-    pub fn set_prerender_settings(&self, settings: PlotRenderSettings) {
+    pub fn set_prerender_settings(&self, settings: RenderSettings) {
         self.prerender_settings.replace(settings);
     }
 
@@ -335,7 +335,7 @@ impl DeviceContext {
         execution_id: String,
         code: String,
         code_location: Option<CodeLocation>,
-        render_settings: Option<PlotRenderSettings>,
+        render_settings: Option<RenderSettings>,
         intrinsic_size: Option<IntrinsicSize>,
         fig_size: FigSize,
     ) {
@@ -643,7 +643,7 @@ impl DeviceContext {
                     },
                 };
 
-                let settings = PlotRenderSettings {
+                let settings = RenderSettings {
                     size: PlotSize {
                         width: size.width,
                         height: size.height,
@@ -668,7 +668,7 @@ impl DeviceContext {
                 Ok(PlotBackendReply::RenderReply(PlotResult {
                     data,
                     mime_type: mime_type.to_string(),
-                    settings: Some(settings),
+                    settings: Some(settings.into()),
                 }))
             },
         }
@@ -911,7 +911,7 @@ impl DeviceContext {
             // The frontend takes clicks only on an image of this size, and it
             // can't ask for one while R waits here. Without the image the user
             // could only finish, so finish now.
-            if !self.send_plot_update(&id, PlotRenderSettings { size, ..prerender }) {
+            if !self.send_plot_update(&id, RenderSettings { size, ..prerender }) {
                 log::warn!("Can't send the plot image for plot `id` {id}, can't locate");
                 return None;
             }
@@ -979,7 +979,7 @@ impl DeviceContext {
                 let pre_render = PlotResult {
                     data: pre_render,
                     mime_type: mime_type.to_string(),
-                    settings: Some(settings),
+                    settings: Some(settings.into()),
                 };
 
                 serde_json::json!({ "pre_render": pre_render })
@@ -1079,7 +1079,7 @@ impl DeviceContext {
     /// pre-render. If the render fails, the update has none, and the frontend
     /// asks for a render itself.
     #[tracing::instrument(level = "trace", skip_all, fields(id = %id))]
-    fn send_plot_update(&self, id: &PlotId, settings: PlotRenderSettings) -> bool {
+    fn send_plot_update(&self, id: &PlotId, settings: RenderSettings) -> bool {
         log::trace!("Notifying Positron of plot update");
 
         let comm_id = match self.comm_ids.borrow().get(id).cloned() {
@@ -1101,7 +1101,7 @@ impl DeviceContext {
                 let pre_render = PlotResult {
                     data: pre_render,
                     mime_type: mime_type.to_string(),
-                    settings: Some(settings),
+                    settings: Some(settings.into()),
                 };
 
                 UpdateParams {
@@ -1163,7 +1163,7 @@ impl DeviceContext {
         id: &PlotId,
         ctx: &ExecutionContext,
     ) -> Result<(serde_json::Value, serde_json::Value), anyhow::Error> {
-        let base = ctx.render_settings.unwrap_or(PlotRenderSettings {
+        let base = ctx.render_settings.unwrap_or(RenderSettings {
             size: PlotSize {
                 width: 800,
                 height: 600,
@@ -1188,7 +1188,7 @@ impl DeviceContext {
             .unwrap_or(base.size.height);
         let pixel_ratio = r_option_positive_f64("ark.plot.pixel_ratio").unwrap_or(base.pixel_ratio);
 
-        let settings = PlotRenderSettings {
+        let settings = RenderSettings {
             size: PlotSize { width, height },
             pixel_ratio,
             format: base.format,
@@ -1213,7 +1213,7 @@ impl DeviceContext {
     }
 
     #[tracing::instrument(level = "trace", skip(self))]
-    fn render_plot(&self, id: &PlotId, settings: &PlotRenderSettings) -> anyhow::Result<String> {
+    fn render_plot(&self, id: &PlotId, settings: &RenderSettings) -> anyhow::Result<String> {
         log::trace!("Rendering plot");
 
         let image_path: String = RFunction::from(".ps.graphics.render_plot_from_recording")
@@ -1506,11 +1506,47 @@ impl IntrinsicSizeExt for IntrinsicSize {
     }
 }
 
+/// The settings Ark renders a plot at. Unlike the comm's `PlotRenderSettings`,
+/// the size is always known.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct RenderSettings {
+    pub size: PlotSize,
+    pub pixel_ratio: f64,
+    pub format: PlotRenderFormat,
+}
+
+impl From<RenderSettings> for PlotRenderSettings {
+    fn from(settings: RenderSettings) -> Self {
+        Self {
+            size: Some(settings.size),
+            pixel_ratio: settings.pixel_ratio,
+            format: settings.format,
+        }
+    }
+}
+
+impl TryFrom<PlotRenderSettings> for RenderSettings {
+    type Error = anyhow::Error;
+
+    fn try_from(settings: PlotRenderSettings) -> anyhow::Result<Self> {
+        let Some(size) = settings.size else {
+            return Err(anyhow!(
+                "Ark can't pre-render plots without a size: {settings:?}"
+            ));
+        };
+        Ok(Self {
+            size,
+            pixel_ratio: settings.pixel_ratio,
+            format: settings.format,
+        })
+    }
+}
+
 trait FromExecuteRequest: Sized {
     fn from_execute_request(req: &ExecuteRequestPositron) -> Option<Self>;
 }
 
-impl FromExecuteRequest for PlotRenderSettings {
+impl FromExecuteRequest for RenderSettings {
     /// Create render settings from an execute request's Positron metadata.
     ///
     /// If `fig_width` and/or `fig_height` is set (Quarto), returns settings
@@ -1603,9 +1639,9 @@ impl FigSize {
 /// execute request metadata.
 pub(crate) fn compute_plot_overrides(
     req: &ExecuteRequestPositron,
-) -> (Option<PlotRenderSettings>, Option<IntrinsicSize>, FigSize) {
+) -> (Option<RenderSettings>, Option<IntrinsicSize>, FigSize) {
     (
-        PlotRenderSettings::from_execute_request(req),
+        RenderSettings::from_execute_request(req),
         IntrinsicSize::from_execute_request(req),
         FigSize::from_execute_request(req),
     )
@@ -2059,6 +2095,28 @@ mod tests {
     }
 
     #[test]
+    fn test_render_settings_need_a_size() {
+        let size = PlotSize {
+            width: 400,
+            height: 300,
+        };
+        let settings = PlotRenderSettings {
+            size: Some(size),
+            pixel_ratio: 2.0,
+            format: PlotRenderFormat::Png,
+        };
+        let converted = RenderSettings::try_from(settings).unwrap();
+        assert_eq!(converted.size, size);
+        assert_eq!(PlotRenderSettings::from(converted), settings);
+
+        let unsized_settings = PlotRenderSettings {
+            size: None,
+            ..settings
+        };
+        assert!(RenderSettings::try_from(unsized_settings).is_err());
+    }
+
+    #[test]
     fn test_render_request_invalidates_last_prerender() {
         let dc = test_device_context();
         let id = PlotId(String::from("plot-1"));
@@ -2074,6 +2132,7 @@ mod tests {
             size: None,
             pixel_ratio: 1.0,
             format: PlotRenderFormat::Png,
+            preview: None,
         });
         assert!(dc.handle_rpc(request, &id).is_err());
         assert!(dc.last_prerender.borrow().is_none());

@@ -100,8 +100,9 @@ pub struct PlotRange {
 /// The settings used to render the plot
 #[derive(Copy, Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PlotRenderSettings {
-	/// Plot size to render the plot to
-	pub size: PlotSize,
+	/// Plot size to render the plot to. If not provided, the plot is rendered
+	/// at its intrinsic size.
+	pub size: Option<PlotSize>,
 
 	/// The pixel ratio of the display device
 	pub pixel_ratio: f64,
@@ -158,6 +159,11 @@ pub struct RenderParams {
 
 	/// The requested plot format
 	pub format: PlotRenderFormat,
+
+	/// Whether the render is a one-off that no plot view displays, such as
+	/// for Save Plot or Copy Plot. The runtime should not pre-render the plot
+	/// at a preview's settings. Defaults to false.
+	pub preview: Option<bool>,
 }
 
 /// Parameters for the Update method.
@@ -207,6 +213,7 @@ pub enum PlotBackendRequest {
  */
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "method", content = "result")]
+#[allow(clippy::large_enum_variant)]
 pub enum PlotBackendReply {
 	/// The intrinsic size of a plot, if known
 	GetIntrinsicSizeReply(Option<IntrinsicSize>),
@@ -232,6 +239,7 @@ pub enum PlotFrontendRequest {
  */
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "method", content = "result")]
+#[allow(clippy::large_enum_variant)]
 pub enum PlotFrontendReply {
 }
 

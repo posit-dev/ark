@@ -161,7 +161,7 @@ impl<'tree> NodeExt for Node<'tree> {
                 break;
             }
 
-            node = node.child(count - 1).unwrap();
+            node = node.child((count - 1) as u32).unwrap();
             continue;
         }
 

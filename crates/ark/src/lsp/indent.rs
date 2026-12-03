@@ -297,7 +297,7 @@ pub(crate) fn indent_edit(
         // FIXME: Use named delim node once available
         let n = bol_parent.child_count();
         if n > 1 {
-            let close = bol_parent.child(n - 1).unwrap();
+            let close = bol_parent.child((n - 1) as u32).unwrap();
             let close_line = close.start_position().row;
 
             if close.node_type() == NodeType::Anonymous("}".into()) && close_line > line {
