@@ -51,6 +51,7 @@ mod lsp_busy;
 mod lsp_completions;
 mod object_explorer;
 mod options;
+mod options_documented;
 mod packages_pane;
 mod plots;
 mod plots_locator;
