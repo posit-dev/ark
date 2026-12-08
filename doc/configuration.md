@@ -174,7 +174,7 @@ options(
 
 This is an advanced option. Some Positron functionality might no longer work as expected when protected options are changed.
 
-Positron setting: `positron.r.protectedOptions`.
+Positron setting: none. This option is an escape hatch that can break Positron features, and it can only keep R's default value. Set it in `.Rprofile`, together with the options that it protects.
 
 ## Overrides
 
