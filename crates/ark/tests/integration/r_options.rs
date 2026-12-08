@@ -36,6 +36,10 @@ fn test_r_options_are_set_on_startup() {
         // Ark overrides `max.print` after startup unless it is protected
         (String::from("max.print"), json!(5000)),
         (String::from("ark.protected_options"), json!(["max.print"])),
+        // Repeated `--r-options` add up, so an option can appear twice. The
+        // later value wins.
+        (String::from("ark.test.repeated"), json!("first")),
+        (String::from("ark.test.repeated"), json!("second")),
     ]);
 
     frontend.execute_request("getOption('ark.error_entrace')", |result| {
@@ -67,6 +71,9 @@ fn test_r_options_are_set_on_startup() {
     );
     frontend.execute_request("getOption('max.print')", |result| {
         assert_eq!(result, "[1] 5000");
+    });
+    frontend.execute_request("getOption('ark.test.repeated')", |result| {
+        assert_eq!(result, r#"[1] "second""#);
     });
     frontend.execute_request("getOption('ark.test.chr')", |result| {
         assert_eq!(result, r#"[1] "fenced"   "internal""#);
