@@ -55,21 +55,39 @@ fn apply_r_option(name: &str, value: &Value) -> anyhow::Result<()> {
 }
 
 /// Convert an option value to R. An array of strings becomes a character
-/// vector, not the list that harp's general JSON conversion creates.
+/// vector, not the list that harp's general JSON conversion creates. A whole
+/// number that R can't store as an integer becomes a double.
 fn r_option_value(value: &Value) -> anyhow::Result<RObject> {
-    let Value::Array(items) = value else {
-        return Ok(RObject::try_from(value.clone())?);
-    };
+    match value {
+        Value::Array(items) => r_character_vector(items),
+        Value::Number(number) if is_outside_r_integer_range(number) => match number.as_f64() {
+            Some(double) => Ok(RObject::from(double)),
+            None => Err(anyhow!("Can't convert `{number}` to an R number")),
+        },
+        _ => Ok(RObject::try_from(value.clone())?),
+    }
+}
 
+fn r_character_vector(items: &[Value]) -> anyhow::Result<RObject> {
     let strings = items
         .iter()
         .map(|item| match item {
             Value::String(string) => Ok(string.clone()),
-            _ => Err(anyhow!("Expected an array of strings, not `{value}`")),
+            _ => Err(anyhow!("Expected an array of strings, not `{item}`")),
         })
         .collect::<anyhow::Result<Vec<String>>>()?;
 
     Ok(RObject::from(strings))
+}
+
+/// Is this a whole number that R can't store as an integer? `i32::MIN` is R's
+/// integer `NA` marker, so it is outside the range too.
+fn is_outside_r_integer_range(number: &serde_json::Number) -> bool {
+    let Some(int) = number.as_i64() else {
+        // Not a whole number, or larger than `i64`: harp already makes a double
+        return false;
+    };
+    int <= i64::from(i32::MIN) || int > i64::from(i32::MAX)
 }
 
 #[cfg(test)]

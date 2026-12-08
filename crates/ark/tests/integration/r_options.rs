@@ -19,9 +19,9 @@ fn test_r_options_are_set_on_startup() {
     unsafe { std::env::set_var("R_PROFILE_USER", "~/does/not/exist") };
 
     let frontend = DummyArkFrontendROptions::lock(vec![
-        // Out of R's integer range, so it can't be converted. It must not stop
-        // the options after it from being set.
-        (String::from("ark.test.too_big"), json!(3_000_000_000_i64)),
+        // R rejects this value, so it can't be set. It must not stop the
+        // options after it from being set.
+        (String::from("digits"), json!(100)),
         (String::from("ark.error_entrace"), json!(false)),
         (String::from("positron.show_last_value"), json!(true)),
         (String::from("ark.test.int"), json!(2)),
@@ -29,6 +29,13 @@ fn test_r_options_are_set_on_startup() {
         (String::from("ark.test.str"), json!("x")),
         (String::from("ark.test.chr"), json!(["fenced", "internal"])),
         (String::from("ark.test.chr_empty"), json!([])),
+        // Whole numbers outside R's integer range, and R's integer `NA`
+        // marker, must be set as doubles
+        (String::from("ark.test.big"), json!(3_000_000_000_i64)),
+        (String::from("ark.test.int_min"), json!(-2_147_483_648_i64)),
+        // Ark overrides `max.print` after startup unless it is protected
+        (String::from("max.print"), json!(5000)),
+        (String::from("ark.protected_options"), json!(["max.print"])),
     ]);
 
     frontend.execute_request("getOption('ark.error_entrace')", |result| {
@@ -46,8 +53,20 @@ fn test_r_options_are_set_on_startup() {
     frontend.execute_request("getOption('ark.test.str')", |result| {
         assert_eq!(result, r#"[1] "x""#);
     });
-    frontend.execute_request("is.null(getOption('ark.test.too_big'))", |result| {
+    frontend.execute_request("getOption('digits')", |result| {
+        assert_eq!(result, "[1] 7");
+    });
+    frontend.execute_request("identical(getOption('ark.test.big'), 3e9)", |result| {
         assert_eq!(result, "[1] TRUE");
+    });
+    frontend.execute_request(
+        "identical(getOption('ark.test.int_min'), -2147483648)",
+        |result| {
+            assert_eq!(result, "[1] TRUE");
+        },
+    );
+    frontend.execute_request("getOption('max.print')", |result| {
+        assert_eq!(result, "[1] 5000");
     });
     frontend.execute_request("getOption('ark.test.chr')", |result| {
         assert_eq!(result, r#"[1] "fenced"   "internal""#);

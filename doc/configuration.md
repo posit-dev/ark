@@ -18,13 +18,21 @@ Console and notebook modes differ in how some output is reported to the frontend
 
 ## `--r-options`
 
-A JSON object that maps R option names to values. Each value must be a boolean, a number, a string, or an array of strings. Ark sets an array of strings as a character vector. For example:
+A JSON object that maps R option names to values. Each value must be a boolean, a number, a string, or an array of strings. Ark sets an array of strings as a character vector. Ark sets a whole number as an R integer, or as a double if it is outside the range of R integers. For example:
 
 ```sh
 ark --r-options '{"ark.ragg": false, "positron.show_last_value": true}'
 ```
 
+You can give `--r-options` more than one time. If two values set the same option, the later value is used.
+
 Ark sets these options when R starts, before it runs the startup file and the site and user `.Rprofile`. An option that is also set in `.Rprofile` takes the `.Rprofile` value.
+
+After `.Rprofile` runs, ark always sets the base R options under *Overrides* below, such as `max.print`. This replaces a value from `--r-options` too. To keep a value from `--r-options`, also list the option in `ark.protected_options`. For example:
+
+```sh
+ark --r-options '{"max.print": 5000, "ark.protected_options": ["max.print"]}'
+```
 
 Positron uses this argument to pass its `positron.r.*` settings for the Ark options below.
 

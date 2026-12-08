@@ -48,15 +48,13 @@ fn test_every_r_option_is_documented() {
 }
 
 /// Find option names passed as a string literal to an option reader, in R
-/// (`getOption("ark.foo")`) and in Rust (`harp::get_option("ark.foo")`,
-/// `r_option_positive_f64("ark.foo")`). Skips [`INTERNAL_OPTIONS`] and
-/// options under `ark.test.`, which only tests use.
+/// (`getOption("ark.foo")` or `getOption(x = "ark.foo")`) and in Rust
+/// (`harp::get_option("ark.foo")`, `r_option_positive_f64("ark.foo")`). Skips
+/// [`INTERNAL_OPTIONS`] and options under `ark.test.`, which only tests use.
+///
+/// Out of scope: names built at runtime, such as `getOption(name)`, and other
+/// read forms, such as `.Options$ark.foo`.
 fn options_read_in_sources(dir: &Path) -> BTreeSet<String> {
-    let reader = Regex::new(
-        r#"(?:getOption|get_option\w*|r_option_\w+)\(\s*["']((?:ark|positron)\.[\w.]+)["']"#,
-    )
-    .unwrap();
-
     WalkDir::new(dir)
         .into_iter()
         .map(|entry| entry.unwrap())
@@ -66,14 +64,43 @@ fn options_read_in_sources(dir: &Path) -> BTreeSet<String> {
         })
         .flat_map(|entry| {
             let contents = std::fs::read_to_string(entry.path()).unwrap();
-            reader
-                .captures_iter(&contents)
-                .map(|captures| captures[1].to_string())
-                .collect::<Vec<_>>()
+            options_read_in(&contents)
         })
         .filter(|option| !option.starts_with("ark.test."))
         .filter(|option| !INTERNAL_OPTIONS.contains(&option.as_str()))
         .collect()
+}
+
+/// Find the option names that one source file reads.
+fn options_read_in(contents: &str) -> Vec<String> {
+    let reader = Regex::new(
+        r#"(?:getOption|get_option\w*|r_option_\w+)\(\s*(?:x\s*=\s*)?["']((?:ark|positron)\.[\w.]+)["']"#,
+    )
+    .unwrap();
+
+    reader
+        .captures_iter(contents)
+        .map(|captures| captures[1].to_string())
+        .collect()
+}
+
+#[test]
+fn test_options_read_in_finds_each_reader() {
+    let contents = r#"
+        getOption("ark.a")
+        getOption('ark.b', default = TRUE)
+        getOption(x = "ark.c")
+        harp::get_option("positron.d")
+        r_option_positive_f64("ark.e")
+        getOption("other.f")
+    "#;
+    assert_eq!(options_read_in(contents), vec![
+        "ark.a",
+        "ark.b",
+        "ark.c",
+        "positron.d",
+        "ark.e"
+    ]);
 }
 
 struct DocSection {

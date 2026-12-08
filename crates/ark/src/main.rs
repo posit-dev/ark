@@ -40,7 +40,8 @@ Available options:
 --startup-file FILE          An R file to run on session startup
 --r-options JSON             Set R options on startup, before the startup file and
                              .Rprofile run, from a JSON object of option names to
-                             scalar values (see the configuration guide)
+                             booleans, numbers, strings, or arrays of strings
+                             (see the configuration guide)
 --session-mode MODE          The mode in which the session is running: "console"
                              (the default), "notebook", or "background". See the
                              configuration guide.
@@ -131,7 +132,9 @@ fn main() -> anyhow::Result<()> {
             },
             "--r-options" => {
                 if let Some(json) = argv.next() {
-                    r_options = parse_r_options(&json)?;
+                    // Repeated `--r-options` add up. Options are set in
+                    // order, so a later value for the same option wins.
+                    r_options.extend(parse_r_options(&json)?);
                 } else {
                     return Err(anyhow::anyhow!(
                         "A JSON object must be specified when using the `--r-options` argument."
