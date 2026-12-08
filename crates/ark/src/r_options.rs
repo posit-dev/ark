@@ -20,7 +20,7 @@ use stdext::result::ResultExt;
 /// Invalid input is logged and skipped, so it never stops R from starting:
 /// an invalid entry is left out, and invalid JSON gives no options. Call this
 /// after the logger is initialized.
-pub fn parse_r_options(json: &str) -> Vec<(String, Value)> {
+pub fn parse_global_options(json: &str) -> Vec<(String, Value)> {
     let value: Value = match serde_json::from_str(json) {
         Ok(value) => value,
         Err(err) => {

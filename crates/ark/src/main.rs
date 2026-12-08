@@ -38,7 +38,7 @@ Available options:
 -- arg1 arg2 ...             Set the argument list to pass to R; defaults to
                              --interactive
 --startup-file FILE          An R file to run on session startup
---r-options JSON             Set R options on startup, before the startup file and
+--global-options JSON             Set R global options on startup, before the startup file and
                              .Rprofile run, from a JSON object of option names to
                              booleans, numbers, strings, or arrays of strings
                              (see the configuration guide)
