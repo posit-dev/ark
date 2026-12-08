@@ -15,6 +15,7 @@ use anyhow::Context;
 use ark::console::SessionMode;
 use ark::logger;
 use ark::panic;
+use ark::r_options::parse_r_options;
 use ark::repos::DefaultRepos;
 use ark::signals::initialize_signal_block;
 use ark::start::start_kernel;
@@ -37,6 +38,9 @@ Available options:
 -- arg1 arg2 ...             Set the argument list to pass to R; defaults to
                              --interactive
 --startup-file FILE          An R file to run on session startup
+--r-options JSON             Set R options on startup, before the startup file and
+                             .Rprofile run, from a JSON object of option names to
+                             scalar values (see the configuration guide)
 --session-mode MODE          The mode in which the session is running: "console"
                              (the default), "notebook", or "background". See the
                              configuration guide.
@@ -99,6 +103,7 @@ fn main() -> anyhow::Result<()> {
     let mut has_action = false;
     let mut capture_streams = true;
     let mut default_repos = DefaultRepos::Auto;
+    let mut r_options: Vec<(String, serde_json::Value)> = Vec::new();
     #[cfg(target_os = "windows")]
     let mut use_windows_dll_search_path = false;
 
@@ -121,6 +126,15 @@ fn main() -> anyhow::Result<()> {
                 } else {
                     return Err(anyhow::anyhow!(
                         "A startup file must be specified when using the `--startup-file` argument."
+                    ));
+                }
+            },
+            "--r-options" => {
+                if let Some(json) = argv.next() {
+                    r_options = parse_r_options(&json)?;
+                } else {
+                    return Err(anyhow::anyhow!(
+                        "A JSON object must be specified when using the `--r-options` argument."
                     ));
                 }
             },
@@ -403,6 +417,7 @@ fn main() -> anyhow::Result<()> {
         session_mode,
         capture_streams,
         default_repos,
+        r_options,
     );
 
     // Just to please Rust

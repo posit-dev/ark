@@ -16,6 +16,18 @@ Console and notebook modes differ in how some output is reported to the frontend
 
 - Autoprint of intermediate expressions. When a single request contains several top-level expressions (e.g. `a` and `b` in `a; b; c`), console mode streams each intermediate result to the frontend, matching R behaviour. Notebook mode emits only the last expression's result, matching how a notebook cell is typically evaluated by Jupyter kernels.
 
+## `--r-options`
+
+A JSON object that maps R option names to values. Each value must be a boolean, a number, or a string. For example:
+
+```sh
+ark --r-options '{"ark.ragg": false, "positron.show_last_value": true}'
+```
+
+Ark sets these options when R starts, before it runs the startup file and the site and user `.Rprofile`. An option that is also set in `.Rprofile` takes the `.Rprofile` value.
+
+Positron uses this argument to pass its `positron.r.*` settings for the Ark options below.
+
 # Ark options
 
 ## `ark.error_entrace`
