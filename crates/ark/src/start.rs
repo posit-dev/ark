@@ -19,6 +19,7 @@ use amalthea::socket::stdin::StdInRequest;
 use bus::Bus;
 use crossbeam::channel::bounded;
 use crossbeam::channel::unbounded;
+use serde_json::Value;
 
 use crate::console::ConsoleNotification;
 use crate::console::SessionMode;
@@ -39,6 +40,7 @@ pub fn start_kernel(
     session_mode: SessionMode,
     capture_streams: bool,
     default_repos: DefaultRepos,
+    global_options: Vec<(String, Value)>,
 ) {
     // Locate R home directory
     let r_home = match harp::command::r_home_setup() {
@@ -177,6 +179,7 @@ pub fn start_kernel(
         dap,
         session_mode,
         default_repos,
+        global_options,
         console_notification_rx,
     )
 }

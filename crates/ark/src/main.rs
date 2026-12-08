@@ -13,6 +13,7 @@ use amalthea::kernel;
 use amalthea::kernel_spec::KernelSpec;
 use anyhow::Context;
 use ark::console::SessionMode;
+use ark::global_options::parse_global_options;
 use ark::logger;
 use ark::panic;
 use ark::repos::DefaultRepos;
@@ -37,6 +38,10 @@ Available options:
 -- arg1 arg2 ...             Set the argument list to pass to R; defaults to
                              --interactive
 --startup-file FILE          An R file to run on session startup
+--global-options JSON        Set R global options on startup, before the startup
+                             file and .Rprofile run, from a JSON object of option
+                             names to booleans, numbers, strings, or arrays of
+                             strings (see the configuration guide)
 --session-mode MODE          The mode in which the session is running: "console"
                              (the default), "notebook", or "background". See the
                              configuration guide.
@@ -99,6 +104,7 @@ fn main() -> anyhow::Result<()> {
     let mut has_action = false;
     let mut capture_streams = true;
     let mut default_repos = DefaultRepos::Auto;
+    let mut global_options_json: Option<String> = None;
     #[cfg(target_os = "windows")]
     let mut use_windows_dll_search_path = false;
 
@@ -121,6 +127,16 @@ fn main() -> anyhow::Result<()> {
                 } else {
                     return Err(anyhow::anyhow!(
                         "A startup file must be specified when using the `--startup-file` argument."
+                    ));
+                }
+            },
+            "--global-options" => {
+                if let Some(json) = argv.next() {
+                    // Parsed after the logger starts, so problems are logged
+                    global_options_json = Some(json);
+                } else {
+                    return Err(anyhow::anyhow!(
+                        "A JSON object must be specified when using the `--global-options` argument."
                     ));
                 }
             },
@@ -302,6 +318,11 @@ fn main() -> anyhow::Result<()> {
     // Initialize the logger.
     logger::init(log_file.as_deref(), profile_file.as_deref());
 
+    let global_options: Vec<(String, serde_json::Value)> = global_options_json
+        .as_deref()
+        .map(parse_global_options)
+        .unwrap_or_default();
+
     if let Some(file) = startup_notifier_file {
         let path = std::path::Path::new(&file);
         let (tx, rx) = unbounded();
@@ -403,6 +424,7 @@ fn main() -> anyhow::Result<()> {
         session_mode,
         capture_streams,
         default_repos,
+        global_options,
     );
 
     // Just to please Rust

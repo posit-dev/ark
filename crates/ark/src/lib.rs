@@ -22,6 +22,7 @@ pub mod data_explorer;
 pub mod debug;
 
 pub mod fixtures;
+pub mod global_options;
 pub mod help;
 pub mod help_proxy;
 pub mod json;

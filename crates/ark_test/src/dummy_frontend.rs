@@ -30,6 +30,7 @@ use amalthea::wire::stream::Stream;
 use ark::console::SessionMode;
 use ark::repos::DefaultRepos;
 use regex::Regex;
+use serde_json::Value;
 use tempfile::NamedTempFile;
 use url::Url;
 
@@ -132,6 +133,7 @@ struct DummyArkFrontendOptions {
     session_mode: SessionMode,
     default_repos: DefaultRepos,
     startup_file: Option<String>,
+    global_options: Vec<(String, Value)>,
 }
 
 /// Wrapper around `DummyArkFrontend` that uses `SessionMode::Notebook`
@@ -152,6 +154,12 @@ pub struct DummyArkFrontendRprofile {
 /// Wrapper around `DummyArkFrontend` that allows setting default repos
 /// for the frontend
 pub struct DummyArkFrontendDefaultRepos {
+    inner: DummyArkFrontend,
+}
+
+/// Wrapper around `DummyArkFrontend` that passes `--global-options` to the kernel.
+/// It also runs the user `.Rprofile`, so tests can check which one wins.
+pub struct DummyArkFrontendGlobalOptions {
     inner: DummyArkFrontend,
 }
 
@@ -2150,6 +2158,7 @@ impl DummyArkFrontend {
                 options.session_mode,
                 options.capture_streams,
                 options.default_repos,
+                options.global_options,
             );
         });
 
@@ -2402,6 +2411,46 @@ impl Deref for DummyArkFrontendDefaultRepos {
         &self.inner
     }
 }
+impl DummyArkFrontendGlobalOptions {
+    /// Lock a frontend that starts R with the given `--global-options`.
+    ///
+    /// NOTE: Like `DummyArkFrontendRprofile`, this can only be called once per
+    /// process, and only one `DummyArkFrontend` variant should call `lock()`
+    /// within a given process.
+    pub fn lock(global_options: Vec<(String, Value)>) -> Self {
+        Self::init(global_options);
+
+        Self {
+            inner: DummyArkFrontend::lock(),
+        }
+    }
+
+    fn init(global_options: Vec<(String, Value)>) {
+        let options = DummyArkFrontendOptions {
+            user_r_profile: true,
+            global_options,
+            ..Default::default()
+        };
+
+        FRONTEND.get_or_init(|| Arc::new(Mutex::new(DummyArkFrontend::init(options))));
+    }
+}
+
+// Allow method calls to be forwarded to inner type
+impl Deref for DummyArkFrontendGlobalOptions {
+    type Target = DummyArkFrontend;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl DerefMut for DummyArkFrontendGlobalOptions {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
 impl DummyArkFrontendRprofile {
     /// Lock a frontend that supports `.Rprofile`s.
     ///
@@ -2512,6 +2561,7 @@ impl Default for DummyArkFrontendOptions {
             session_mode: SessionMode::Console,
             default_repos: DefaultRepos::Auto,
             startup_file: None,
+            global_options: Vec::new(),
         }
     }
 }

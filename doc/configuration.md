@@ -16,13 +16,37 @@ Console and notebook modes differ in how some output is reported to the frontend
 
 - Autoprint of intermediate expressions. When a single request contains several top-level expressions (e.g. `a` and `b` in `a; b; c`), console mode streams each intermediate result to the frontend, matching R behaviour. Notebook mode emits only the last expression's result, matching how a notebook cell is typically evaluated by Jupyter kernels.
 
+## `--global-options`
+
+A JSON object that maps R option names to values. Each value must be a boolean, a number, a string, or an array of strings. Ark sets an array of strings as a character vector. Ark sets a number without a decimal point or exponent as an R integer, or as a double if it is outside the range of R integers. Ark sets other numbers, such as `2.0`, as doubles. For example:
+
+```sh
+ark --global-options '{"ark.ragg": false, "positron.show_last_value": true}'
+```
+
+Invalid input does not stop R from starting. Ark ignores an argument that is not a valid JSON object, and an entry whose value has an incorrect type. If R does not accept a value, for example `digits = 100`, ark does not set that option. In each case, ark writes a message to its log only, and the console shows no message.
+
+Ark sets these options when R starts, before it runs the startup file and the site and user `.Rprofile`. An option that is also set in `.Rprofile` takes the `.Rprofile` value.
+
+After `.Rprofile` runs, ark always sets the base R options under *Overrides* below, such as `max.print`. This replaces a value from `--global-options` too. To keep a value from `--global-options`, also list the option in `ark.protected_options`. For example:
+
+```sh
+ark --global-options '{"max.print": 5000, "ark.protected_options": ["max.print"]}'
+```
+
+Positron uses this argument to pass its `positron.r.*` settings for the Ark options below.
+
 # Ark options
+
+Each option below has a "Positron setting" line. It gives the Positron setting that sets the option, or `none` and the reason that the option has no setting. A Positron setting takes effect when a new R session starts. A value set in `.Rprofile` takes precedence over the setting.
 
 ## `ark.error_entrace`
 
 A boolean, with a default value of `TRUE`.
 
 If `TRUE`, errors will be entraced by `rlang::entrace()` if rlang is installed. This often results in more informative backtraces.
+
+Positron setting: `positron.r.errors.entrace`.
 
 ## `ark.ragg`
 
@@ -38,6 +62,8 @@ Otherwise, the corresponding device from grDevices will be used.
 
 This option is only checked once per session, we recommend that you place it in an `.Rprofile` if you need to modify it.
 
+Positron setting: `positron.r.graphics.ragg`.
+
 ## `ark.svglite`
 
 A boolean, with a default value of `TRUE`.
@@ -48,11 +74,19 @@ Otherwise, `grDevices::svg()` will be used.
 
 This option is only checked once per session, we recommend that you place it in an `.Rprofile` if you need to modify it.
 
+Positron setting: `positron.r.graphics.svglite`.
+
 ## `ark.resource_namespaces`
 
-A boolean, with a default value of `TRUE`.
+A boolean. It has no default value, and ark treats the unset option as a third state.
 
-If `TRUE`, virtual documents will be generated for packages without source references for usage during debugging.
+If `TRUE`, virtual documents will be generated for packages without source references for usage during debugging. Ark generates them for the packages that are loaded at startup, and for each package that loads later.
+
+If unset, ark does not generate virtual documents when packages load, because they use more memory (posit-dev/positron#5050). The first call to `debug()` or `debugonce()` sets the option to `TRUE` and generates virtual documents for the loaded packages.
+
+If `FALSE`, ark does not generate virtual documents, and `debug()` does not change the option.
+
+Positron setting: none. Ark reads this option at startup before it sources `.Rprofile`, so a setting would take precedence over `.Rprofile`. Also, a boolean setting cannot show the unset state.
 
 ## `ark.html_widget.deduplicate`
 
@@ -64,6 +98,54 @@ When `FALSE` (the default), every widget carries its own copy of its dependencie
 
 Set to `TRUE` only on frontends that render all cell outputs into a shared DOM (e.g. classic Jupyter or JupyterLab), where it keeps notebooks smaller by avoiding repeated copies of large dependencies.
 
+Positron setting: none. Positron's notebook view requires `FALSE`.
+
+## `ark.source_hook`
+
+A boolean, with a default value of `TRUE`.
+
+If `TRUE`, ark's `source()` hook injects debugger breakpoints into the sourced file. If `FALSE`, the hook calls the original base R `source()`.
+
+Positron setting: `positron.r.debugging.breakpointsInSourcedFiles`.
+
+## `ark.debugger.filter_debug_output`
+
+A boolean, with a default value of `TRUE`.
+
+If `TRUE`, ark removes the lines that R prints when the debugger stops or steps (`Called from:`, `debug at`, and `debug:`) from the console output.
+
+Positron setting: `positron.r.debugging.filterDebugOutput`.
+
+## `ark.debugger.show_hidden_frames`
+
+`TRUE`, `FALSE`, or a character vector, with a default value of `FALSE`.
+
+Controls which hidden frames the debugger shows in the call stack. A character vector names the categories to show:
+
+-   `"fenced"`: frames between the `..stacktraceon..` and `..stacktraceoff..` sentinels.
+
+-   `"internal"`: internal condition-handling frames, such as `.handleSimpleError()`.
+
+`TRUE` shows both categories. `FALSE` shows neither.
+
+Positron setting: `positron.r.debugging.showHiddenFrames`, a list of categories.
+
+## `ark.plot.width` and `ark.plot.height`
+
+Positive numbers, in inches. They have no default value.
+
+They set the size of plots that ark sends as Jupyter output, for example in notebooks. They do not change plots in Positron's Plots pane. A `fig-width` or `fig-height` from the cell takes precedence over these options. Without either one, plots use the size that the frontend requests, or 800 by 600 pixels.
+
+Positron setting: `positron.r.inlinePlots.width` and `positron.r.inlinePlots.height`.
+
+## `ark.plot.pixel_ratio`
+
+A positive number, with no default value.
+
+It sets the pixel ratio of plots that ark sends as Jupyter output. Without it, plots use the pixel ratio that the frontend requests, or `1`.
+
+Positron setting: `positron.r.inlinePlots.pixelRatio`.
+
 # Positron options
 
 ## `positron.show_last_value`
@@ -71,6 +153,8 @@ Set to `TRUE` only on frontends that render all cell outputs into a shared DOM (
 A boolean, with a default value of `FALSE`.
 
 If `TRUE`, the special `.Last.value` will be shown in Positron's Variables pane.
+
+Positron setting: `positron.r.variables.showLastValue`.
 
 # R options
 
@@ -87,6 +171,8 @@ options(
 ```
 
 This is an advanced option. Some Positron functionality might no longer work as expected when protected options are changed.
+
+Positron setting: none. This option is an escape hatch that can break Positron features, and it can only keep R's default value. Set it in `.Rprofile`, together with the options that it protects.
 
 ## Overrides
 

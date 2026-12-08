@@ -196,6 +196,10 @@ If changes are needed in these files, that must happen in the separate Positron 
 
 Changes to Salsa queries may require cycle handling and an updated `salsa_inventory` snapshot. Follow `doc/oak/salsa.md` when changing a tracked query or code reachable from one.
 
+## R options
+
+When you add an R option that ark reads (for example `getOption("ark.foo")` in R, or `harp::get_option("ark.foo")` in Rust), document it in `doc/configuration.md` with its type and default. Also decide whether users need it as a Positron setting. Positron passes `positron.r.*` settings to ark with the `--global-options` argument, so a new setting needs no ark change. If an option is not a good fit for a setting, write the reason in its entry. For example, ark reads it before `.Rprofile` runs, or it has more than two states.
+
 ## Markdown
 
 Do not hard-wrap Markdown source. Keep each paragraph and list item on one line, and let the editor wrap it visually.
