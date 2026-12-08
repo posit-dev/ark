@@ -22,6 +22,7 @@ pub mod data_explorer;
 pub mod debug;
 
 pub mod fixtures;
+pub mod global_options;
 pub mod help;
 pub mod help_proxy;
 pub mod json;
@@ -34,7 +35,6 @@ pub mod modules_utils;
 pub mod object_explorer;
 pub mod panic;
 pub mod plots;
-pub mod r_options;
 pub mod r_task;
 pub mod repos;
 pub mod request;

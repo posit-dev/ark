@@ -133,7 +133,7 @@ struct DummyArkFrontendOptions {
     session_mode: SessionMode,
     default_repos: DefaultRepos,
     startup_file: Option<String>,
-    r_options: Vec<(String, Value)>,
+    global_options: Vec<(String, Value)>,
 }
 
 /// Wrapper around `DummyArkFrontend` that uses `SessionMode::Notebook`
@@ -157,9 +157,9 @@ pub struct DummyArkFrontendDefaultRepos {
     inner: DummyArkFrontend,
 }
 
-/// Wrapper around `DummyArkFrontend` that passes `--r-options` to the kernel.
+/// Wrapper around `DummyArkFrontend` that passes `--global-options` to the kernel.
 /// It also runs the user `.Rprofile`, so tests can check which one wins.
-pub struct DummyArkFrontendROptions {
+pub struct DummyArkFrontendGlobalOptions {
     inner: DummyArkFrontend,
 }
 
@@ -2158,7 +2158,7 @@ impl DummyArkFrontend {
                 options.session_mode,
                 options.capture_streams,
                 options.default_repos,
-                options.r_options,
+                options.global_options,
             );
         });
 
@@ -2411,24 +2411,24 @@ impl Deref for DummyArkFrontendDefaultRepos {
         &self.inner
     }
 }
-impl DummyArkFrontendROptions {
-    /// Lock a frontend that starts R with the given `--r-options`.
+impl DummyArkFrontendGlobalOptions {
+    /// Lock a frontend that starts R with the given `--global-options`.
     ///
     /// NOTE: Like `DummyArkFrontendRprofile`, this can only be called once per
     /// process, and only one `DummyArkFrontend` variant should call `lock()`
     /// within a given process.
-    pub fn lock(r_options: Vec<(String, Value)>) -> Self {
-        Self::init(r_options);
+    pub fn lock(global_options: Vec<(String, Value)>) -> Self {
+        Self::init(global_options);
 
         Self {
             inner: DummyArkFrontend::lock(),
         }
     }
 
-    fn init(r_options: Vec<(String, Value)>) {
+    fn init(global_options: Vec<(String, Value)>) {
         let options = DummyArkFrontendOptions {
             user_r_profile: true,
-            r_options,
+            global_options,
             ..Default::default()
         };
 
@@ -2437,7 +2437,7 @@ impl DummyArkFrontendROptions {
 }
 
 // Allow method calls to be forwarded to inner type
-impl Deref for DummyArkFrontendROptions {
+impl Deref for DummyArkFrontendGlobalOptions {
     type Target = DummyArkFrontend;
 
     fn deref(&self) -> &Self::Target {
@@ -2445,7 +2445,7 @@ impl Deref for DummyArkFrontendROptions {
     }
 }
 
-impl DerefMut for DummyArkFrontendROptions {
+impl DerefMut for DummyArkFrontendGlobalOptions {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.inner
     }
@@ -2561,7 +2561,7 @@ impl Default for DummyArkFrontendOptions {
             session_mode: SessionMode::Console,
             default_repos: DefaultRepos::Auto,
             startup_file: None,
-            r_options: Vec::new(),
+            global_options: Vec::new(),
         }
     }
 }

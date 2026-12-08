@@ -1,5 +1,5 @@
 //
-// r_options.rs
+// global_options.rs
 //
 // Copyright (C) 2026 Posit Software, PBC. All rights reserved.
 //
@@ -7,18 +7,18 @@
 
 use std::io::Write;
 
-use ark_test::DummyArkFrontendROptions;
+use ark_test::DummyArkFrontendGlobalOptions;
 use serde_json::json;
 
 // You must run these tests with `cargo nextest` because they initialise
 // incompatible process singletons
 
 #[test]
-fn test_r_options_are_set_on_startup() {
+fn test_global_options_are_set_on_startup() {
     // Make sure no real `.Rprofile` interferes
     unsafe { std::env::set_var("R_PROFILE_USER", "~/does/not/exist") };
 
-    let frontend = DummyArkFrontendROptions::lock(vec![
+    let frontend = DummyArkFrontendGlobalOptions::lock(vec![
         // R rejects this value, so it can't be set. It must not stop the
         // options after it from being set.
         (String::from("digits"), json!(100)),
@@ -36,10 +36,6 @@ fn test_r_options_are_set_on_startup() {
         // Ark overrides `max.print` after startup unless it is protected
         (String::from("max.print"), json!(5000)),
         (String::from("ark.protected_options"), json!(["max.print"])),
-        // Repeated `--r-options` add up, so an option can appear twice. The
-        // later value wins.
-        (String::from("ark.test.repeated"), json!("first")),
-        (String::from("ark.test.repeated"), json!("second")),
     ]);
 
     frontend.execute_request("getOption('ark.error_entrace')", |result| {
@@ -72,9 +68,6 @@ fn test_r_options_are_set_on_startup() {
     frontend.execute_request("getOption('max.print')", |result| {
         assert_eq!(result, "[1] 5000");
     });
-    frontend.execute_request("getOption('ark.test.repeated')", |result| {
-        assert_eq!(result, r#"[1] "second""#);
-    });
     frontend.execute_request("getOption('ark.test.chr')", |result| {
         assert_eq!(result, r#"[1] "fenced"   "internal""#);
     });
@@ -87,14 +80,15 @@ fn test_r_options_are_set_on_startup() {
 }
 
 #[test]
-fn test_r_profile_wins_over_r_options() {
+fn test_r_profile_wins_over_global_options() {
     // The trailing `\n` is critical, otherwise R's `source()` silently fails
     let mut file = tempfile::NamedTempFile::new().unwrap();
     writeln!(file, "options(ark.ragg = TRUE)").unwrap();
     let path = file.path().to_str().unwrap();
     unsafe { std::env::set_var("R_PROFILE_USER", path) };
 
-    let frontend = DummyArkFrontendROptions::lock(vec![(String::from("ark.ragg"), json!(false))]);
+    let frontend =
+        DummyArkFrontendGlobalOptions::lock(vec![(String::from("ark.ragg"), json!(false))]);
 
     frontend.execute_request("getOption('ark.ragg')", |result| {
         assert_eq!(result, "[1] TRUE");

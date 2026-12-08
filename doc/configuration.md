@@ -16,24 +16,22 @@ Console and notebook modes differ in how some output is reported to the frontend
 
 - Autoprint of intermediate expressions. When a single request contains several top-level expressions (e.g. `a` and `b` in `a; b; c`), console mode streams each intermediate result to the frontend, matching R behaviour. Notebook mode emits only the last expression's result, matching how a notebook cell is typically evaluated by Jupyter kernels.
 
-## `--r-options`
+## `--global-options`
 
 A JSON object that maps R option names to values. Each value must be a boolean, a number, a string, or an array of strings. Ark sets an array of strings as a character vector. Ark sets a number without a decimal point or exponent as an R integer, or as a double if it is outside the range of R integers. Ark sets other numbers, such as `2.0`, as doubles. For example:
 
 ```sh
-ark --r-options '{"ark.ragg": false, "positron.show_last_value": true}'
+ark --global-options '{"ark.ragg": false, "positron.show_last_value": true}'
 ```
-
-You can give `--r-options` more than one time. If two values set the same option, the later value is used.
 
 Invalid input does not stop R from starting. Ark ignores an argument that is not a valid JSON object, and an entry whose value has an incorrect type. If R does not accept a value, for example `digits = 100`, ark does not set that option. In each case, ark writes a message to its log only, and the console shows no message.
 
 Ark sets these options when R starts, before it runs the startup file and the site and user `.Rprofile`. An option that is also set in `.Rprofile` takes the `.Rprofile` value.
 
-After `.Rprofile` runs, ark always sets the base R options under *Overrides* below, such as `max.print`. This replaces a value from `--r-options` too. To keep a value from `--r-options`, also list the option in `ark.protected_options`. For example:
+After `.Rprofile` runs, ark always sets the base R options under *Overrides* below, such as `max.print`. This replaces a value from `--global-options` too. To keep a value from `--global-options`, also list the option in `ark.protected_options`. For example:
 
 ```sh
-ark --r-options '{"max.print": 5000, "ark.protected_options": ["max.print"]}'
+ark --global-options '{"max.print": 5000, "ark.protected_options": ["max.print"]}'
 ```
 
 Positron uses this argument to pass its `positron.r.*` settings for the Ark options below.

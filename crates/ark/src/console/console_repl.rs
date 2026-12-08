@@ -18,11 +18,11 @@ use stdext::DebugRefCell;
 use super::*;
 use crate::dap::dap_notebook;
 use crate::data_explorer::r_data_explorer::POSITRON_DATA_EXPLORER_MIME;
+use crate::global_options::apply_global_options;
 use crate::object_explorer::r_object_explorer::inline_explorer_title;
 use crate::object_explorer::r_object_explorer::POSITRON_OBJECT_EXPLORER_MIME;
 use crate::panic;
 use crate::panic::Recovery;
-use crate::r_options::apply_r_options;
 use crate::r_task::QueuedRTask;
 use crate::r_task::RTask;
 use crate::r_task::TRY_TASKS;
@@ -393,7 +393,7 @@ impl Console {
         dap: Arc<Mutex<Dap>>,
         session_mode: SessionMode,
         default_repos: DefaultRepos,
-        r_options: Vec<(String, serde_json::Value)>,
+        global_options: Vec<(String, serde_json::Value)>,
         console_notification_rx: AsyncUnboundedReceiver<ConsoleNotification>,
     ) {
         // Set the main thread ID.
@@ -486,10 +486,10 @@ impl Console {
             // Initialize harp (after routine registration)
             harp::initialize();
 
-            // Set R options passed with `--r-options` (after harp init). This
+            // Set R options passed with `--global-options` (after harp init). This
             // runs before the site and user `.Rprofile` so that options set
             // there take precedence.
-            apply_r_options(r_options);
+            apply_global_options(global_options);
 
             // Optionally run a frontend specified R startup script (after harp init)
             if let Some(file) = &startup_file {
