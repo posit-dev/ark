@@ -104,7 +104,7 @@ fn main() -> anyhow::Result<()> {
     let mut has_action = false;
     let mut capture_streams = true;
     let mut default_repos = DefaultRepos::Auto;
-    let mut r_options: Vec<(String, serde_json::Value)> = Vec::new();
+    let mut r_options_json: Vec<String> = Vec::new();
     #[cfg(target_os = "windows")]
     let mut use_windows_dll_search_path = false;
 
@@ -132,9 +132,8 @@ fn main() -> anyhow::Result<()> {
             },
             "--r-options" => {
                 if let Some(json) = argv.next() {
-                    // Repeated `--r-options` add up. Options are set in
-                    // order, so a later value for the same option wins.
-                    r_options.extend(parse_r_options(&json)?);
+                    // Parsed after the logger starts, so problems are logged
+                    r_options_json.push(json);
                 } else {
                     return Err(anyhow::anyhow!(
                         "A JSON object must be specified when using the `--r-options` argument."
@@ -318,6 +317,13 @@ fn main() -> anyhow::Result<()> {
 
     // Initialize the logger.
     logger::init(log_file.as_deref(), profile_file.as_deref());
+
+    // Repeated `--r-options` add up. Options are set in order, so a later
+    // value for the same option wins.
+    let r_options: Vec<(String, serde_json::Value)> = r_options_json
+        .iter()
+        .flat_map(|json| parse_r_options(json))
+        .collect();
 
     if let Some(file) = startup_notifier_file {
         let path = std::path::Path::new(&file);

@@ -489,7 +489,7 @@ impl Console {
             // Set R options passed with `--r-options` (after harp init). This
             // runs before the site and user `.Rprofile` so that options set
             // there take precedence.
-            apply_r_options(&r_options);
+            apply_r_options(r_options);
 
             // Optionally run a frontend specified R startup script (after harp init)
             if let Some(file) = &startup_file {

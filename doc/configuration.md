@@ -18,13 +18,15 @@ Console and notebook modes differ in how some output is reported to the frontend
 
 ## `--r-options`
 
-A JSON object that maps R option names to values. Each value must be a boolean, a number, a string, or an array of strings. Ark sets an array of strings as a character vector. Ark sets a whole number as an R integer, or as a double if it is outside the range of R integers. For example:
+A JSON object that maps R option names to values. Each value must be a boolean, a number, a string, or an array of strings. Ark sets an array of strings as a character vector. Ark sets a number without a decimal point or exponent as an R integer, or as a double if it is outside the range of R integers. Ark sets other numbers, such as `2.0`, as doubles. For example:
 
 ```sh
 ark --r-options '{"ark.ragg": false, "positron.show_last_value": true}'
 ```
 
 You can give `--r-options` more than one time. If two values set the same option, the later value is used.
+
+Invalid input does not stop R from starting. Ark ignores an argument that is not a valid JSON object, and an entry whose value has an incorrect type. If R does not accept a value, for example `digits = 100`, ark does not set that option. In each case, ark writes a message to its log only, and the console shows no message.
 
 Ark sets these options when R starts, before it runs the startup file and the site and user `.Rprofile`. An option that is also set in `.Rprofile` takes the `.Rprofile` value.
 
