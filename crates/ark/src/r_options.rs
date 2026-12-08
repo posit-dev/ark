@@ -14,7 +14,7 @@ use serde_json::Value;
 use stdext::result::ResultExt;
 
 /// Parse the value of the `--r-options` argument: a JSON object that maps R
-/// option names to scalar values (booleans, numbers, or strings).
+/// option names to booleans, numbers, strings, or arrays of strings.
 pub fn parse_r_options(json: &str) -> anyhow::Result<Vec<(String, Value)>> {
     let value: Value = serde_json::from_str(json)
         .map_err(|err| anyhow!("`--r-options` must be valid JSON: {err}"))?;
@@ -28,8 +28,9 @@ pub fn parse_r_options(json: &str) -> anyhow::Result<Vec<(String, Value)>> {
     map.into_iter()
         .map(|(name, value)| match value {
             Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok((name, value)),
+            Value::Array(ref items) if items.iter().all(Value::is_string) => Ok((name, value)),
             _ => Err(anyhow!(
-                "`--r-options` value for '{name}' must be a boolean, number, or string, not `{value}`"
+                "`--r-options` value for '{name}' must be a boolean, number, string, or array of strings, not `{value}`"
             )),
         })
         .collect()
@@ -47,10 +48,28 @@ pub(crate) fn apply_r_options(options: &[(String, Value)]) {
 }
 
 fn apply_r_option(name: &str, value: &Value) -> anyhow::Result<()> {
-    let value = RObject::try_from(value.clone())?;
+    let value = r_option_value(value)?;
     RFunction::from("options").param(name, value).call()?;
     log::trace!("Set R option '{name}' from `--r-options`");
     Ok(())
+}
+
+/// Convert an option value to R. An array of strings becomes a character
+/// vector, not the list that harp's general JSON conversion creates.
+fn r_option_value(value: &Value) -> anyhow::Result<RObject> {
+    let Value::Array(items) = value else {
+        return Ok(RObject::try_from(value.clone())?);
+    };
+
+    let strings = items
+        .iter()
+        .map(|item| match item {
+            Value::String(string) => Ok(string.clone()),
+            _ => Err(anyhow!("Expected an array of strings, not `{value}`")),
+        })
+        .collect::<anyhow::Result<Vec<String>>>()?;
+
+    Ok(RObject::from(strings))
 }
 
 #[cfg(test)]
@@ -88,8 +107,18 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_r_options_rejects_non_scalar_value() {
+    fn test_parse_r_options_string_arrays() {
+        let options = parse_r_options(r#"{"a.chr": ["x", "y"], "a.empty": []}"#).unwrap();
+        assert_eq!(options, vec![
+            (String::from("a.chr"), json!(["x", "y"])),
+            (String::from("a.empty"), json!([])),
+        ]);
+    }
+
+    #[test]
+    fn test_parse_r_options_rejects_other_values() {
         assert!(parse_r_options(r#"{"a": [1, 2]}"#).is_err());
+        assert!(parse_r_options(r#"{"a": ["x", 1]}"#).is_err());
         assert!(parse_r_options(r#"{"a": {"b": 1}}"#).is_err());
         assert!(parse_r_options(r#"{"a": null}"#).is_err());
     }

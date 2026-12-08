@@ -27,6 +27,8 @@ fn test_r_options_are_set_on_startup() {
         (String::from("ark.test.int"), json!(2)),
         (String::from("ark.test.dbl"), json!(1.5)),
         (String::from("ark.test.str"), json!("x")),
+        (String::from("ark.test.chr"), json!(["fenced", "internal"])),
+        (String::from("ark.test.chr_empty"), json!([])),
     ]);
 
     frontend.execute_request("getOption('ark.error_entrace')", |result| {
@@ -47,6 +49,15 @@ fn test_r_options_are_set_on_startup() {
     frontend.execute_request("is.null(getOption('ark.test.too_big'))", |result| {
         assert_eq!(result, "[1] TRUE");
     });
+    frontend.execute_request("getOption('ark.test.chr')", |result| {
+        assert_eq!(result, r#"[1] "fenced"   "internal""#);
+    });
+    frontend.execute_request(
+        "identical(getOption('ark.test.chr_empty'), character())",
+        |result| {
+            assert_eq!(result, "[1] TRUE");
+        },
+    );
 }
 
 #[test]
