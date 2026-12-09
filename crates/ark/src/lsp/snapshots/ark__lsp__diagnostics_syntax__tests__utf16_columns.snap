@@ -4,5 +4,5 @@ expression: "render(\"\\\"é😀\\\" + }\")"
 ---
 ```text
 "é😀" + }
-       ^ [1] Expected an expression but instead found '}'. (0:8-0:9)
+        ^ [1] Expected an expression but instead found '}'. (0:8-0:9)
 ```

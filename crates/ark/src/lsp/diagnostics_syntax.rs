@@ -208,13 +208,16 @@ impl Visit for RelatedInformationVisitor<'_> {
 
 #[cfg(test)]
 mod tests {
+    use aether_lsp_utils::proto::from_proto;
     use aether_lsp_utils::proto::PositionEncoding;
     use aether_parser::RParserOptions;
     use biome_line_index::LineIndex;
     use biome_line_index::WideEncoding;
     use tower_lsp_server::ls_types::Diagnostic;
+    use tower_lsp_server::ls_types::Position;
     use tower_lsp_server::ls_types::Range;
     use tower_lsp_server::ls_types::Uri;
+    use unicode_width::UnicodeWidthStr;
 
     use crate::lsp::diagnostics_syntax::syntax_diagnostics;
 
@@ -265,6 +268,7 @@ mod tests {
         // Stable, so markers at the same column keep diagnostic order
         markers.sort_by_key(|marker| (marker.range.start.line, marker.range.start.character));
 
+        let line_index = LineIndex::new(text);
         let lines: Vec<&str> = text.split('\n').collect();
         let mut out = String::from("```text\n");
 
@@ -284,7 +288,7 @@ mod tests {
             out.push('\n');
 
             for marker in line_markers {
-                out.push_str(&marker.render(line));
+                out.push_str(&marker.render(line, &line_index));
             }
         }
 
@@ -299,36 +303,33 @@ mod tests {
     }
 
     impl Marker {
-        fn render(&self, line: &str) -> String {
-            let start = char_column(line, self.range.start.character);
-            let end = if self.range.end.line == self.range.start.line {
-                char_column(line, self.range.end.character)
-            } else {
-                line.chars().count()
+        fn render(&self, line: &str, line_index: &LineIndex) -> String {
+            let byte_col = |position: Position| {
+                let line_col = from_proto::line_col_from_position(position, line_index, ENCODING);
+                line_col.col as usize
             };
-            let width = end.saturating_sub(start).max(1);
+
+            let start = byte_col(self.range.start);
+            let end = if self.range.end.line == self.range.start.line {
+                byte_col(self.range.end)
+            } else {
+                line.len()
+            };
+
+            // Display width rather than char count, so markers line up under
+            // wide characters like emoji and CJK
+            let padding = line[..start].width();
+            let width = line[start..end].width().max(1);
 
             format!(
                 "{}{} {} {} ({})\n",
-                " ".repeat(start),
+                " ".repeat(padding),
                 "^".repeat(width),
                 self.id,
                 self.message,
                 render_range(self.range)
             )
         }
-    }
-
-    /// Convert a UTF-16 column to a character column, for padding
-    fn char_column(line: &str, utf16_column: u32) -> usize {
-        let mut units = 0;
-        for (index, char) in line.chars().enumerate() {
-            if units >= utf16_column as usize {
-                return index;
-            }
-            units += char.len_utf16();
-        }
-        line.chars().count() + (utf16_column as usize).saturating_sub(units)
     }
 
     #[test]

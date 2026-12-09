@@ -502,6 +502,7 @@ dependencies = [
  "tracing-subscriber",
  "tree-sitter",
  "tree-sitter-r",
+ "unicode-width",
  "url",
  "uuid",
  "walkdir",
