@@ -236,7 +236,7 @@ pub(crate) struct KernelInfo {
 
 /// The kind of prompt we're handling in the REPL.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum PromptKind {
+pub(crate) enum PromptKind {
     /// A top-level REPL prompt
     TopLevel,
 
@@ -245,6 +245,41 @@ pub(super) enum PromptKind {
 
     /// A user input request from code, e.g., via `readline()`
     InputRequest,
+}
+
+/// What the R thread is doing, readable from any thread without running R.
+/// 0: busy, 1: top-level prompt, 2: browser prompt, 3: input request.
+static PROMPT_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The prompt R is waiting at, or `None` when R is busy.
+pub(crate) fn prompt_state() -> Option<PromptKind> {
+    match PROMPT_STATE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => Some(PromptKind::TopLevel),
+        2 => Some(PromptKind::Browser),
+        3 => Some(PromptKind::InputRequest),
+        _ => None,
+    }
+}
+
+/// Marks R as waiting at `kind` until dropped.
+struct PromptStateGuard;
+
+impl PromptStateGuard {
+    fn new(kind: &PromptKind) -> Self {
+        let value = match kind {
+            PromptKind::TopLevel => 1,
+            PromptKind::Browser => 2,
+            PromptKind::InputRequest => 3,
+        };
+        PROMPT_STATE.store(value, std::sync::atomic::Ordering::Release);
+        Self
+    }
+}
+
+impl Drop for PromptStateGuard {
+    fn drop(&mut self) {
+        PROMPT_STATE.store(0, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl PromptKind {
@@ -733,6 +768,14 @@ impl Console {
         R_INIT.get().is_some()
     }
 
+    pub(crate) fn execution_count(&self) -> u32 {
+        self.execution_count.get()
+    }
+
+    pub(crate) fn set_execution_count(&self, count: u32) {
+        self.execution_count.set(count);
+    }
+
     /// Access a reference to the singleton instance of this struct
     ///
     /// SAFETY: Accesses must occur after `Console::start()` initializes it.
@@ -1105,6 +1148,7 @@ impl Console {
         buflen: c_int,
         wait_for: WaitFor,
     ) -> ConsoleResult {
+        let _prompt_state = PromptStateGuard::new(&info.kind);
         let mut select = crossbeam::channel::Select::new();
 
         // Cloning is necessary to avoid a double mutable borrow error
@@ -1502,6 +1546,7 @@ impl Console {
         // unblocks Shell (which sends Idle). This ensures side effects like
         // data explorer updates and closes arrive within the Busy/Idle
         // window of the execute request that caused them.
+        crate::suspend::on_did_execute();
         EVENTS.environment_changed.emit(());
         self.comm_notify_environment_changed(&EnvironmentChanged::Execution {
             input_prompt: input_prompt.to_string(),

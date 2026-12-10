@@ -27,6 +27,7 @@ use crate::lsp::traits::node::NodeExt;
 use crate::treesitter::ExtractOperatorType;
 use crate::treesitter::NodeType;
 use crate::treesitter::NodeTypeExt;
+use crate::variables::pending;
 
 pub(super) struct DollarSource;
 
@@ -138,19 +139,24 @@ fn locate_extractor_node(node: Node, node_type: NodeType) -> Option<Node> {
 fn completions_from_extractor_object(text: &str, fun: &str) -> anyhow::Result<Vec<CompletionItem>> {
     log::trace!("completions_from_extractor_object({text:?}, {fun:?})");
 
-    let mut completions = vec![];
-
     let env_utils = RFunction::new("base", "asNamespace").add("utils").call()?;
     let sym = r_symbol!(fun);
 
     if !r_env_has(*env_utils, sym) {
         // We'd like to generate these completions, but not a new enough version of R
-        return Ok(completions);
+        return Ok(vec![]);
+    }
+
+    let env = console::selected_env();
+
+    // Evaluating a pending binding would load it
+    if let Some(names) = pending::pending_child_names(text, env.sexp) {
+        return Ok(completions_from_names(names, text));
     }
 
     let options = RParseEvalOptions {
         forbid_function_calls: true,
-        env: console::selected_env(),
+        env,
     };
 
     let object = match harp::parse_eval(text, options) {
@@ -159,10 +165,10 @@ fn completions_from_extractor_object(text: &str, fun: &str) -> anyhow::Result<Ve
             // LHS of the call was too complex to evaluate. This is fine, we know
             // we are on the RHS of a `$` or `@`, so we return an empty "unique"
             // completion list to stop the completions search.
-            Error::UnsafeEvaluationError(_) => return Ok(completions),
+            Error::UnsafeEvaluationError(_) => return Ok(vec![]),
             // LHS of the call evaluated to an error. Totally possible if the
             // user is writing pseudocode. Don't want to propagate an error here.
-            _ => return Ok(completions),
+            _ => return Ok(vec![]),
         },
     };
 
@@ -178,10 +184,16 @@ fn completions_from_extractor_object(text: &str, fun: &str) -> anyhow::Result<Ve
 
     if r_typeof(*names) != STRSXP {
         // Could come from a malformed user supplied S3 method
-        return Ok(completions);
+        return Ok(vec![]);
     }
 
     let names = names.to::<Vec<String>>()?;
+
+    Ok(completions_from_names(names, text))
+}
+
+fn completions_from_names(names: Vec<String>, text: &str) -> Vec<CompletionItem> {
+    let mut completions = vec![];
 
     for name in names {
         match completion_item_from_data_variable(&name, text, QuoteStyle::BacktickIfNotSyntactic) {
@@ -194,7 +206,7 @@ fn completions_from_extractor_object(text: &str, fun: &str) -> anyhow::Result<Ve
     // the same order as in the underlying object.
     set_sort_text_by_first_appearance(&mut completions);
 
-    Ok(completions)
+    completions
 }
 
 #[cfg(test)]

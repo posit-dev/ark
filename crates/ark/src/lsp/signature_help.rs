@@ -5,6 +5,7 @@
 //
 //
 
+use harp::environment::R_ENVS;
 use harp::eval::RParseEvalOptions;
 use harp::object::*;
 use harp::r_null;
@@ -33,6 +34,7 @@ use crate::lsp::traits::node::NodeExt;
 use crate::lsp::traits::point::PointExt;
 use crate::treesitter::NodeType;
 use crate::treesitter::NodeTypeExt;
+use crate::variables::pending;
 
 // TODO: We should probably take a pass through `signature_help()` and rewrite it from
 // the ground up using our more advanced rust / tree-sitter knowledge. It feels like it
@@ -166,6 +168,11 @@ pub(crate) fn r_signature_help(context: &DocumentContext) -> anyhow::Result<Opti
 
     // Try to figure out what R object it's associated with.
     let code = callee.node_to_string(context.contents)?;
+
+    // Evaluating a pending binding would load it
+    if pending::is_pending_symbol(&code, R_ENVS.global) {
+        return Ok(None);
+    }
 
     let object = harp::parse_eval(code.as_str(), RParseEvalOptions {
         forbid_function_calls: true,

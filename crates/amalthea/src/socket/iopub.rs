@@ -34,6 +34,10 @@ use crate::wire::stream::Stream;
 use crate::wire::stream::StreamOutput;
 use crate::wire::subscription_message::SubscriptionKind;
 use crate::wire::subscription_message::SubscriptionMessage;
+use crate::wire::suspend::RestoreComplete;
+use crate::wire::suspend::RestoreProgress;
+use crate::wire::suspend::SuspendComplete;
+use crate::wire::suspend::SuspendProgress;
 use crate::wire::update_display_data::UpdateDisplayData;
 use crate::wire::welcome::Welcome;
 
@@ -96,6 +100,11 @@ pub enum IOPubMessage {
     Wait(Wait),
     /// Outgoing comm message from a backend. The String is the comm_id.
     CommOutgoing(String, CommMsg),
+    /// Parented to the given request header, for work that outlives the request.
+    SuspendProgress(JupyterHeader, SuspendProgress),
+    SuspendComplete(JupyterHeader, SuspendComplete),
+    RestoreProgress(JupyterHeader, RestoreProgress),
+    RestoreComplete(JupyterHeader, RestoreComplete),
 }
 
 /// A special IOPub message used to block the sender until the IOPub queue has
@@ -249,6 +258,18 @@ impl IOPub {
                     self.message_with_context(content, IOPubContextChannel::Control),
                 ))
             },
+            IOPubMessage::SuspendProgress(parent, content) => self.forward(
+                Message::SuspendProgress(self.message_with_header(parent, content)),
+            ),
+            IOPubMessage::SuspendComplete(parent, content) => self.forward(
+                Message::SuspendComplete(self.message_with_header(parent, content)),
+            ),
+            IOPubMessage::RestoreProgress(parent, content) => self.forward(
+                Message::RestoreProgress(self.message_with_header(parent, content)),
+            ),
+            IOPubMessage::RestoreComplete(parent, content) => self.forward(
+                Message::RestoreComplete(self.message_with_header(parent, content)),
+            ),
             IOPubMessage::Wait(content) => self.process_wait_request(content),
             IOPubMessage::CommOutgoing(comm_id, comm_msg) => {
                 self.flush_stream();

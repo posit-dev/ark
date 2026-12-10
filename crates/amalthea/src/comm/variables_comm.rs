@@ -103,7 +103,11 @@ pub struct Variable {
 
 	/// The time the variable was created or updated, in milliseconds since
 	/// the epoch, or 0 if unknown.
-	pub updated_time: i64
+	pub updated_time: i64,
+
+	/// Set while a restored session is loading this variable from disk.
+	/// Absent once the variable is loaded.
+	pub load_state: Option<VariableLoadState>
 }
 
 /// Possible values for Format in ClipboardFormat
@@ -172,6 +176,22 @@ pub enum VariableKind {
 	#[serde(rename = "connection")]
 	#[strum(to_string = "connection")]
 	Connection
+}
+
+/// Possible values for LoadState in Variable
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, strum_macros::Display, strum_macros::EnumString)]
+pub enum VariableLoadState {
+	#[serde(rename = "pending")]
+	#[strum(to_string = "pending")]
+	Pending,
+
+	#[serde(rename = "loading")]
+	#[strum(to_string = "loading")]
+	Loading,
+
+	#[serde(rename = "failed")]
+	#[strum(to_string = "failed")]
+	Failed
 }
 
 /// Parameters for the Clear method.
@@ -310,6 +330,7 @@ pub enum VariablesBackendRequest {
  */
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "method", content = "result")]
+#[allow(clippy::large_enum_variant)]
 pub enum VariablesBackendReply {
 	/// A view containing a list of variables in the session.
 	ListReply(VariableList),
@@ -347,6 +368,7 @@ pub enum VariablesFrontendRequest {
  */
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "method", content = "result")]
+#[allow(clippy::large_enum_variant)]
 pub enum VariablesFrontendReply {
 }
 

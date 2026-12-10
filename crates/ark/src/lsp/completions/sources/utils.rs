@@ -24,6 +24,7 @@ use crate::lsp::traits::node::NodeExt;
 use crate::lsp::traits::point::PointExt;
 use crate::treesitter::NodeType;
 use crate::treesitter::NodeTypeExt;
+use crate::variables::pending;
 
 pub(crate) fn has_priority_prefix(sort_text: &str) -> bool {
     // If we want to force a completion item to the top of the list,
@@ -195,9 +196,16 @@ pub(super) fn completions_from_evaluated_object_names(
 ) -> anyhow::Result<Option<Vec<CompletionItem>>> {
     log::trace!("completions_from_evaluated_object_names({name:?})");
 
+    let env = console::selected_env();
+
+    // Evaluating a pending binding would load it
+    if let Some(names) = pending::pending_child_names(name, env.sexp) {
+        return Ok(Some(completions_from_names(names, name, quote_style)));
+    }
+
     let options = RParseEvalOptions {
         forbid_function_calls: true,
-        env: console::selected_env(),
+        env,
     };
 
     // Try to evaluate the object
@@ -266,12 +274,20 @@ fn completions_from_object_names_impl(
 ) -> anyhow::Result<Vec<CompletionItem>> {
     log::trace!("completions_from_object_names_impl({object:?})");
 
-    let mut completions = vec![];
-
     let element_names = RFunction::new("base", function)
         .add(object)
         .call()?
         .to::<Vec<String>>()?;
+
+    Ok(completions_from_names(element_names, name, quote_style))
+}
+
+fn completions_from_names(
+    element_names: Vec<String>,
+    name: &str,
+    quote_style: QuoteStyle,
+) -> Vec<CompletionItem> {
+    let mut completions = vec![];
 
     for element_name in element_names {
         match completion_item_from_data_variable(&element_name, name, quote_style) {
@@ -280,7 +296,7 @@ fn completions_from_object_names_impl(
         }
     }
 
-    Ok(completions)
+    completions
 }
 
 #[cfg(test)]

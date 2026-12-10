@@ -24,9 +24,12 @@ use crate::wire::interrupt_request::InterruptRequest;
 use crate::wire::jupyter_message::JupyterMessage;
 use crate::wire::jupyter_message::Message;
 use crate::wire::jupyter_message::ProtocolMessage;
+use crate::wire::originator::Originator;
 use crate::wire::shutdown_request::ShutdownRequest;
 use crate::wire::status::ExecutionState;
 use crate::wire::status::KernelStatus;
+use crate::wire::suspend::RestoreRequest;
+use crate::wire::suspend::SuspendRequest;
 
 pub struct Control {
     socket: Socket,
@@ -76,6 +79,12 @@ impl Control {
             },
             Message::ShutdownRequest(req) => {
                 self.handle_request(req, |r| self.handle_shutdown_request(r))
+            },
+            Message::SuspendRequest(req) => {
+                self.handle_request(req, |r| self.handle_suspend_request(r))
+            },
+            Message::RestoreRequest(req) => {
+                self.handle_request(req, |r| self.handle_restore_request(r))
             },
             Message::InterruptRequest(req) => {
                 self.handle_request(req, |r| self.handle_interrupt_request(r))
@@ -163,6 +172,38 @@ impl Control {
 
         req.send_reply(reply, &self.socket).log_err();
 
+        Ok(())
+    }
+
+    fn handle_suspend_request(&self, req: JupyterMessage<SuspendRequest>) -> Result<(), Error> {
+        log::info!("Received suspend request: {:?}", req.content);
+
+        let originator = Originator::from(&req);
+        let Some(reply) = self
+            .handler
+            .handle_suspend_request(originator, &req.content)
+            .log_err()
+        else {
+            return Ok(());
+        };
+
+        req.send_reply(reply, &self.socket).log_err();
+        Ok(())
+    }
+
+    fn handle_restore_request(&self, req: JupyterMessage<RestoreRequest>) -> Result<(), Error> {
+        log::info!("Received restore request: {:?}", req.content);
+
+        let originator = Originator::from(&req);
+        let Some(reply) = self
+            .handler
+            .handle_restore_request(originator, &req.content)
+            .log_err()
+        else {
+            return Ok(());
+        };
+
+        req.send_reply(reply, &self.socket).log_err();
         Ok(())
     }
 

@@ -61,6 +61,7 @@ mod repos_conf_file;
 mod rstudioapi;
 mod stack;
 mod stream_filter;
+mod suspend;
 mod ui_prompt_state;
 mod variables;
 mod variables_debug;

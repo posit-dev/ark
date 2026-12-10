@@ -55,6 +55,7 @@ use crate::object_explorer::r_object_explorer::OBJECT_EXPLORER_COMM_NAME;
 use crate::r_task;
 use crate::r_task::RTask;
 use crate::thread::RThreadSafe;
+use crate::variables::pending;
 use crate::variables::variable::is_explorable;
 use crate::variables::variable::is_viewable_character;
 use crate::variables::variable::try_dispatch_view;
@@ -248,6 +249,9 @@ impl RVariables {
                 Ok(VariablesBackendReply::DeleteReply(params.names))
             },
             VariablesBackendRequest::Inspect(params) => {
+                if params.path.len() > 1 {
+                    self.send_loading(&params.path);
+                }
                 let children = self.inspect(&params.path)?;
                 let count = children.len() as i64;
                 Ok(VariablesBackendReply::InspectReply(InspectedVariable {
@@ -256,20 +260,45 @@ impl RVariables {
                 }))
             },
             VariablesBackendRequest::ClipboardFormat(params) => {
+                self.send_loading(&params.path);
                 let content = self.clipboard_format(&params.path, params.format.clone())?;
                 Ok(VariablesBackendReply::ClipboardFormatReply(
                     FormattedVariable { content },
                 ))
             },
             VariablesBackendRequest::View(params) => {
+                self.send_loading(&params.path);
                 let viewer_id = self.view(&params.path)?;
                 Ok(VariablesBackendReply::ViewReply(viewer_id))
             },
             VariablesBackendRequest::QueryTableSummary(params) => {
+                self.send_loading(&params.path);
                 let result = self.query_table_summary(&params.path, &params.query_types)?;
                 Ok(VariablesBackendReply::QueryTableSummaryReply(result))
             },
         }
+    }
+
+    /// Marks the variable at the root of `path` as loading if it is pending,
+    /// before a request that loads it blocks this thread.
+    fn send_loading(&mut self, path: &[String]) {
+        let Some(name) = path.first() else {
+            return;
+        };
+        let variable = r_task(|| {
+            let env = self.env.get().sexp;
+            let key = pending::binding_pending_key(env, name)?;
+            pending::loading_variable(name, &key)
+        });
+        let Some(variable) = variable else {
+            return;
+        };
+        self.send_event(VariablesFrontendEvent::Update(UpdateParams {
+            assigned: vec![variable],
+            removed: vec![],
+            unevaluated: vec![],
+            version: self.version as i64,
+        }));
     }
 
     /**

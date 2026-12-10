@@ -25,6 +25,7 @@ use crate::lsp::db::ArkDb;
 use crate::lsp::document_context::DocumentContext;
 use crate::lsp::indexer;
 use crate::lsp::traits::node::NodeExt;
+use crate::variables::pending;
 
 pub(super) struct CallSource;
 
@@ -124,10 +125,16 @@ fn get_first_argument(context: &DocumentContext, node: &Node) -> anyhow::Result<
     };
 
     let text = value.node_as_str(context.contents)?;
+    let env = console::selected_env();
+
+    // Evaluating a pending binding would load it
+    if pending::is_pending_symbol(text, env.sexp) {
+        return Ok(None);
+    }
 
     let options = RParseEvalOptions {
         forbid_function_calls: true,
-        env: console::selected_env(),
+        env,
     };
 
     // Try to evaluate the first argument
@@ -190,9 +197,16 @@ fn completions_from_session_arguments(
     // If we can find it, this is the most accurate way to provide completions,
     // as it represents the current state of the world and adds completions
     // for S3 methods based on `object`.
+    let env = console::selected_env();
+
+    // Evaluating a pending binding would load it
+    if pending::is_pending_symbol(callable, env.sexp) {
+        return Ok(Some(completions));
+    }
+
     let r_callable = harp::parse_eval(callable, RParseEvalOptions {
         forbid_function_calls: true,
-        env: console::selected_env(),
+        env,
     });
 
     let r_callable = match r_callable {

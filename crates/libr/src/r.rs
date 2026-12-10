@@ -99,6 +99,31 @@ functions::generate! {
 
     pub fn R_PreserveObject(arg1: SEXP);
 
+    pub fn R_InitOutPStream(
+        stream: R_outpstream_t,
+        data: *mut std::ffi::c_void,
+        type_: R_pstream_format_t,
+        version: std::ffi::c_int,
+        OutChar: Option<unsafe extern "C-unwind" fn(R_outpstream_t, std::ffi::c_int)>,
+        OutBytes: Option<unsafe extern "C-unwind" fn(R_outpstream_t, *mut std::ffi::c_void, std::ffi::c_int)>,
+        phook: R_PersistHook,
+        pdata: SEXP
+    );
+
+    pub fn R_InitInPStream(
+        stream: R_inpstream_t,
+        data: *mut std::ffi::c_void,
+        type_: R_pstream_format_t,
+        InChar: Option<unsafe extern "C-unwind" fn(R_inpstream_t) -> std::ffi::c_int>,
+        InBytes: Option<unsafe extern "C-unwind" fn(R_inpstream_t, *mut std::ffi::c_void, std::ffi::c_int)>,
+        phook: R_PersistHook,
+        pdata: SEXP
+    );
+
+    pub fn R_Serialize(s: SEXP, ops: R_outpstream_t);
+
+    pub fn R_Unserialize(ips: R_inpstream_t) -> SEXP;
+
     pub fn R_ToplevelExec(
         fun: Option<unsafe extern "C-unwind" fn(arg1: *mut std::ffi::c_void)>,
         data: *mut std::ffi::c_void

@@ -19,6 +19,7 @@ use crate::lsp::completions::sources::CompletionSource;
 use crate::lsp::document_context::DocumentContext;
 use crate::lsp::traits::node::NodeExt;
 use crate::treesitter::NodeTypeExt;
+use crate::variables::pending;
 
 pub(super) struct PipeSource;
 
@@ -85,9 +86,16 @@ pub fn find_pipe_root(
 }
 
 fn eval_pipe_root(name: &str) -> Option<RObject> {
+    let env = console::selected_env();
+
+    // Evaluating a pending binding would load it
+    if pending::is_pending_symbol(name, env.sexp) {
+        return None;
+    }
+
     let options = RParseEvalOptions {
         forbid_function_calls: true,
-        env: console::selected_env(),
+        env,
     };
 
     let value = harp::parse_eval(name, options);
