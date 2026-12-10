@@ -1268,6 +1268,15 @@ impl Console {
                 }
             }
 
+            // "Idle any" tasks, mostly `r_task()`s with a blocked caller,
+            // run before idle tasks, which work in the background in steps
+            if tasks_idle_any_index.is_some() {
+                if let Ok(task) = tasks_idle_any_rx.try_recv() {
+                    self.handle_task(task);
+                    continue;
+                }
+            }
+
             let oper = select.select();
 
             match oper.index() {

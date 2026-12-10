@@ -192,7 +192,7 @@ check_version <- function(pkg) {
     )
 }
 
-.ps.run_session_init_hooks <- function(start_type = c("new", "restart")) {
+.ps.run_session_init_hooks <- function(start_type = c("new", "restart", "resume")) {
     start_type <- match.arg(start_type)
     hooks <- getHook("positron.session_init")
 

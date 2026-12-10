@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
 
+use amalthea::comm::variables_comm::Variable;
 use amalthea::comm::variables_comm::VariableLoadState;
 use amalthea::socket::iopub::IOPubMessage;
 use amalthea::wire::header::JupyterHeader;
@@ -692,13 +693,32 @@ unsafe extern "C-unwind" fn ps_suspend_restore_event(
         _ => return Err(anyhow!("Unknown restore state `{state}`")),
     };
     let changed = matches!(state, ObjectState::Loaded | ObjectState::Failed(_));
+    let loading = state == ObjectState::Loading;
 
     set_state(&key, state);
 
     if changed {
         EVENTS.environment_changed.emit(());
     }
+    if loading {
+        EVENTS.variables_loading.emit(loading_variables(&key));
+    }
     Ok(harp::r_null())
+}
+
+/// Records of the global names still bound to the pending object `key`
+fn loading_variables(key: &str) -> Vec<Variable> {
+    let names = RESTORE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|restore| Some(restore.objects.get(key)?.names.clone()))
+        .unwrap_or_default();
+    names
+        .iter()
+        .filter(|name| global_pending_key(name).as_deref() == Some(key))
+        .filter_map(|name| pending::loading_variable(name, key))
+        .collect()
 }
 
 /// The key of the pending promise bound to `name` in `env`, or `NULL`.

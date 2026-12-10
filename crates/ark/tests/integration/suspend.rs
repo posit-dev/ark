@@ -39,10 +39,29 @@ use serde_json::Value;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-fn tempdir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ark-suspend-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A suspend directory, deleted on drop, including when the test fails
+struct TempDir(tempfile::TempDir);
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+fn tempdir() -> TempDir {
+    TempDir(
+        tempfile::Builder::new()
+            .prefix("ark-suspend-")
+            .tempdir()
+            .unwrap(),
+    )
 }
 
 fn suspend(
@@ -399,9 +418,14 @@ impl Pane {
         method: &str,
         params: Value,
     ) -> (Value, Vec<Message>) {
+        // Methods without parameters take none, not `null`
+        let mut data = serde_json::json!({ "jsonrpc": "2.0", "id": "1", "method": method });
+        if !params.is_null() {
+            data["params"] = params;
+        }
         frontend.send_shell(CommWireMsg {
             comm_id: self.comm_id.clone(),
-            data: serde_json::json!({ "jsonrpc": "2.0", "id": "1", "method": method, "params": params }),
+            data,
         });
         let comm_id = self.comm_id.clone();
         let messages = collect_until(frontend, |msg| match msg {
@@ -550,7 +574,11 @@ fn test_restore_interrupt() {
     let frontend = DummyArkFrontend::lock();
     let dir = tempdir();
 
-    frontend.execute_request_invisibly("for (i in 1:20) assign(paste0(\"x\", i), runif(4e6))");
+    // About 20 MB each in memory, which keeps them out of the eager budget,
+    // and 5 MB on disk. Each load takes tens of milliseconds.
+    frontend.execute_request_invisibly(
+        "for (i in 1:20) assign(paste0(\"x\", i), paste0(\"s\", i * 1e6 + 1:3e5))",
+    );
     suspend_session(&frontend, &dir);
     reset_session(&frontend);
 
@@ -579,7 +607,7 @@ fn test_restore_interrupt() {
     assert!(pending > 0);
 
     // Pending objects still load on use, and loading resumes on request
-    assert_eq!(eval(&frontend, "length(x20)"), "[1] 4000000");
+    assert_eq!(eval(&frontend, "length(x20)"), "[1] 300000");
     let (_, reply) = restore(&frontend, RestoreAction::Load, None, None);
     assert_eq!(reply.status, Status::Ok);
     let messages = collect_until(&frontend, |msg| matches!(msg, Message::RestoreComplete(_)));
@@ -587,6 +615,92 @@ fn test_restore_interrupt() {
         unreachable!()
     };
     assert_eq!(complete.content.status, RestoreCompleteStatus::Ok);
+}
+
+/// Variables requests are answered between two background loads, with the
+/// objects still pending
+#[test]
+fn test_restore_list_during_load() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    // About 20 MB each in memory, which keeps them out of the eager budget,
+    // and 5 MB on disk. Each load takes tens of milliseconds.
+    frontend.execute_request_invisibly(
+        "for (i in 1:20) assign(paste0(\"x\", i), paste0(\"s\", i * 1e6 + 1:3e5))",
+    );
+    suspend_session(&frontend, &dir);
+    reset_session(&frontend);
+
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    let (_, reply) = restore(&frontend, RestoreAction::Load, None, None);
+    assert_eq!(reply.status, Status::Ok);
+    collect_until(&frontend, |msg| matches!(msg, Message::RestoreProgress(_)));
+
+    let is_complete = |msg: &Message| matches!(msg, Message::RestoreComplete(_));
+    let pending = |variables: &Value| {
+        variables
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|var| var["load_state"] == "pending")
+            .count()
+    };
+
+    // The pane opens and lists between two loads: at most the load in
+    // flight and the next one finish before each answer
+    let loaded = |messages: &[Message]| {
+        restore_states(messages)
+            .iter()
+            .filter(|(_, state)| *state == RestoreObjectState::Loaded)
+            .count()
+    };
+    let pane = Pane::open(&frontend);
+    let mut messages = collect_until(&frontend, |msg| pane.event(msg).is_some());
+    let open_loaded = loaded(&messages);
+    let (result, list_messages) = pane.rpc_collect(&frontend, "list", Value::Null);
+    let list_loaded = loaded(&list_messages);
+    assert!(open_loaded <= 2);
+    assert!(list_loaded <= 2);
+    assert!(pending(&result["variables"]) >= 10);
+
+    // Each background load that starts after the pane is ready shows as
+    // loading in the pane before it is loaded
+    messages.extend(list_messages);
+    messages.extend(collect_until(&frontend, is_complete));
+    let mut ready = false;
+    let mut started = vec![];
+    let mut shown = vec![];
+    let mut checked = 0;
+    for msg in messages.iter() {
+        if let Some(event) = pane.event(msg) {
+            ready = true;
+            if let VariablesFrontendEvent::Update(params) = event {
+                shown.extend(
+                    params
+                        .assigned
+                        .into_iter()
+                        .filter(|var| var.load_state == Some(VariableLoadState::Loading))
+                        .map(|var| var.display_name),
+                );
+            }
+        }
+        let Message::RestoreProgress(progress) = msg else {
+            continue;
+        };
+        let name = &progress.content.name;
+        match progress.content.state {
+            RestoreObjectState::Loading if ready => started.push(name.clone()),
+            RestoreObjectState::Loaded if started.contains(name) => {
+                assert!(shown.contains(name));
+                checked += 1;
+            },
+            _ => {},
+        }
+    }
+    assert!(checked >= 10);
+    drain(&frontend);
 }
 
 #[test]
@@ -737,7 +851,8 @@ g <- function() b
     assert_eq!(
         complete.content.failed[0].error,
         "Can't restore `f`: It needs `d1` on the search path, which is not attached."
-    );    drain(&frontend);
+    );
+    drain(&frontend);
 }
 
 /// Large global objects inside lists of other global objects stay shared
