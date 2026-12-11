@@ -324,6 +324,105 @@ fn test_variables_list() {
     incoming_tx.send(CommMsg::Close).unwrap();
 }
 
+/// A `List` request must reflect the environment's current contents even when
+/// no environment change event announced them, as with code evaluated outside
+/// the console, and keep later incremental updates consistent with it.
+#[test]
+fn test_variables_list_rescans_environment() {
+    let test_env = r_task(|| unsafe {
+        let env = RFunction::new("base", "new.env")
+            .param("parent", R_EmptyEnv)
+            .call()
+            .unwrap();
+        RThreadSafe::new(env)
+    });
+
+    let (iopub_tx, iopub_rx) = bounded::<IOPubMessage>(10);
+    let comm = CommSocket::new(
+        CommInitiator::FrontEnd,
+        String::from("test-list-rescan-comm-id"),
+        String::from("positron.environment"),
+        iopub_tx.clone(),
+    );
+    let incoming_tx = comm.incoming_tx.clone();
+    r_task(|| {
+        RVariables::start(test_env.get().clone(), comm.clone());
+    });
+
+    // Consume the initial refresh
+    let CommMsg::Data(data) = iopub_rx.recv_comm_msg() else {
+        panic!("Expected data message");
+    };
+    let evt: VariablesFrontendEvent = serde_json::from_value(data).unwrap();
+    let VariablesFrontendEvent::Refresh(params) = evt else {
+        panic!("Expected refresh event");
+    };
+    assert!(params.variables.is_empty());
+
+    // Define a variable without emitting an environment change event
+    r_task(|| unsafe {
+        r_envir_set("x", Rf_ScalarInteger(123), *test_env.get().clone());
+    });
+
+    let request_id = String::from("list-rescan-id");
+    incoming_tx
+        .send(CommMsg::Rpc {
+            id: request_id.clone(),
+            parent_header: dummy_jupyter_header(),
+            data: serde_json::to_value(VariablesBackendRequest::List).unwrap(),
+        })
+        .unwrap();
+
+    // The change reaches every frontend as an update, ahead of the reply
+    let CommMsg::Data(data) = iopub_rx.recv_comm_msg() else {
+        panic!("Expected data message");
+    };
+    let evt: VariablesFrontendEvent = serde_json::from_value(data).unwrap();
+    let VariablesFrontendEvent::Update(params) = evt else {
+        panic!("Expected update event");
+    };
+    assert_eq!(params.assigned.len(), 1);
+    assert_eq!(params.assigned[0].display_name, "x");
+    assert_eq!(params.version, 2);
+
+    let CommMsg::Rpc {
+        id: reply_id, data, ..
+    } = iopub_rx.recv_comm_msg()
+    else {
+        panic!("Expected RPC message");
+    };
+    assert_eq!(reply_id, request_id);
+
+    let reply: VariablesBackendReply = serde_json::from_value(data).unwrap();
+    let VariablesBackendReply::ListReply(list) = reply else {
+        panic!("Expected list reply");
+    };
+    let names: Vec<&str> = list
+        .variables
+        .iter()
+        .map(|variable| variable.display_name.as_str())
+        .collect();
+    assert_eq!(names, vec!["x"]);
+    assert_eq!(list.version, Some(2));
+
+    // Later updates are diffed against what the list returned, so removing
+    // `x` is reported
+    r_task(|| {
+        r_envir_remove("x", *test_env.get().clone());
+    });
+    EVENTS.environment_changed.emit(());
+    let CommMsg::Data(data) = iopub_rx.recv_comm_msg() else {
+        panic!("Expected data message");
+    };
+    let evt: VariablesFrontendEvent = serde_json::from_value(data).unwrap();
+    let VariablesFrontendEvent::Update(params) = evt else {
+        panic!("Expected update event");
+    };
+    assert_eq!(params.removed, vec!["x"]);
+
+    incoming_tx.send(CommMsg::Close).unwrap();
+}
+
 #[test]
 fn test_query_table_summary() {
     // Create a dummy iopub channel to receive responses.

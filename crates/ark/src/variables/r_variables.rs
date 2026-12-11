@@ -230,6 +230,9 @@ impl RVariables {
     ) -> anyhow::Result<VariablesBackendReply> {
         match req {
             VariablesBackendRequest::List => {
+                // Code evaluated outside the console changes the environment
+                // without an environment change event, so catch up first
+                self.update();
                 let list = self.list_variables();
                 let count = list.len() as i64;
                 Ok(VariablesBackendReply::ListReply(VariableList {
