@@ -959,6 +959,9 @@ suspend_discard <- function(key) {
             rm(list = name, envir = globalenv())
         }
     }
+    if (exists(key, envir = st$failed, inherits = FALSE)) {
+        return(FALSE)
+    }
     suspend_load_for_envs(key)
 }
 
@@ -977,6 +980,13 @@ suspend_load_for_envs <- function(key) {
 
 # Binds fetch promises again for a failed object, to retry it
 suspend_retry <- function(key) {
+    suspend_rebind(key)
+    rm(list = key, envir = suspend_env$restore$failed)
+}
+
+# Binds fresh fetch promises to the global names still bound to `key`. A
+# promise whose evaluation was interrupted would warn when forced again.
+suspend_rebind <- function(key) {
     st <- suspend_env$restore
     for (name in st$names[[key]]) {
         if (
@@ -988,5 +998,4 @@ suspend_retry <- function(key) {
             suspend_bind_fetch(name, key, globalenv())
         }
     }
-    rm(list = key, envir = st$failed)
 }

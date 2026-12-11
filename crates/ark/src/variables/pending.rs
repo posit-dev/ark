@@ -93,18 +93,14 @@ pub fn pending_variable(name: &str, x: SEXP) -> Option<Variable> {
     Some(record_variable(name, record.variable, record.state))
 }
 
-/// The saved display record of a pending object about to load. Failed
-/// objects have none.
-pub fn loading_variable(name: &str, key: &str) -> Option<Variable> {
+/// The saved display record of a pending object, as `state`. Failed objects
+/// have none.
+pub fn state_variable(name: &str, key: &str, state: VariableLoadState) -> Option<Variable> {
     let record = RECORDS.lock().unwrap().get(key)?.clone();
     if record.state == VariableLoadState::Failed {
         return None;
     }
-    Some(record_variable(
-        name,
-        record.variable,
-        VariableLoadState::Loading,
-    ))
+    Some(record_variable(name, record.variable, state))
 }
 
 fn record_variable(name: &str, mut var: Variable, state: VariableLoadState) -> Variable {

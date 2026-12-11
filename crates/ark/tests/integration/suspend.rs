@@ -21,6 +21,7 @@ use amalthea::wire::comm_msg::CommWireMsg;
 use amalthea::wire::comm_open::CommOpen;
 use amalthea::wire::jupyter_message::Message;
 use amalthea::wire::jupyter_message::Status;
+use amalthea::wire::status::ExecutionState;
 use amalthea::wire::suspend::RestoreAction;
 use amalthea::wire::suspend::RestoreCompleteStatus;
 use amalthea::wire::suspend::RestoreObjectState;
@@ -619,6 +620,66 @@ fn test_restore_interrupt() {
 
 /// Variables requests are answered between two background loads, with the
 /// objects still pending
+/// Interrupts the load of a pending object, started by the background loader
+/// or by user code. The object is pending again, in the variables pane too,
+/// and loads without warnings on use.
+fn interrupt_load(on_demand: bool) {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    // About 200 MB in memory, so loading takes a while
+    frontend.execute_request_invisibly("big <- paste0(\"s\", 1e6 + 1:3e6)");
+    suspend_session(&frontend, &dir);
+    reset_session(&frontend);
+
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    let pane = Pane::open(&frontend);
+    collect_until(&frontend, |msg| pane.event(msg).is_some());
+
+    if on_demand {
+        frontend.send_execute_request("invisible(big)", ExecuteRequestOptions::default());
+    } else {
+        let (_, reply) = restore(&frontend, RestoreAction::Load, None, None);
+        assert_eq!(reply.status, Status::Ok);
+    }
+    let mut messages = collect_until(
+        &frontend,
+        |msg| matches!(msg, Message::RestoreProgress(progress) if progress.content.state == RestoreObjectState::Loading),
+    );
+    frontend.send_control(amalthea::wire::interrupt_request::InterruptRequest {});
+    frontend.recv_control_interrupt_reply();
+    if on_demand {
+        messages.extend(collect_until(&frontend, |msg| {
+            matches!(msg, Message::Status(status) if status.content.execution_state == ExecutionState::Idle)
+        }));
+        frontend.recv_shell();
+    }
+
+    let is_pending = |msg: &Message| {
+        pane.assigned_in(msg, "big")
+            .is_some_and(|var| var.load_state == Some(VariableLoadState::Pending))
+    };
+    if !messages.iter().any(is_pending) {
+        messages.extend(collect_until(&frontend, is_pending));
+    }
+    assert_eq!(restore_states(&messages), vec![(
+        String::from("big"),
+        RestoreObjectState::Loading
+    )]);
+    assert_eq!(eval(&frontend, "length(big)"), "[1] 3000000");
+}
+
+#[test]
+fn test_restore_interrupt_background_load() {
+    interrupt_load(false);
+}
+
+#[test]
+fn test_restore_interrupt_on_demand_load() {
+    interrupt_load(true);
+}
+
 #[test]
 fn test_restore_list_during_load() {
     let frontend = DummyArkFrontend::lock();
@@ -648,8 +709,10 @@ fn test_restore_list_during_load() {
             .count()
     };
 
-    // The pane opens and lists between two loads: at most the load in
-    // flight and the next one finish before each answer
+    // The pane opens and lists between loads. Before each answer, at most
+    // the load in flight finishes, plus one more for each time a thread hands
+    // the request on to R: two for opening (the comm, then its first
+    // refresh), one for a list.
     let loaded = |messages: &[Message]| {
         restore_states(messages)
             .iter()
@@ -661,7 +724,7 @@ fn test_restore_list_during_load() {
     let open_loaded = loaded(&messages);
     let (result, list_messages) = pane.rpc_collect(&frontend, "list", Value::Null);
     let list_loaded = loaded(&list_messages);
-    assert!(open_loaded <= 2);
+    assert!(open_loaded <= 3);
     assert!(list_loaded <= 2);
     assert!(pending(&result["variables"]) >= 10);
 
@@ -793,6 +856,120 @@ fn test_suspend_carries_failed() {
         |msg| matches!(msg, Message::RestoreProgress(progress) if progress.content.state == RestoreObjectState::Loaded),
     );
     assert_eq!(eval(&frontend, "bad2()"), "[1] 1000000");
+}
+
+/// Restores `bad1`, `bad2`, `bad3` and `ok` with the first three corrupted,
+/// up to the `partial` completion. Returns the `prepare` id and `bad2`'s good
+/// file.
+fn restore_failed(frontend: &DummyArkFrontend, dir: &Path) -> (String, Vec<u8>) {
+    frontend.execute_request_invisibly(
+        "bad1 <- runif(10); bad2 <- runif(20); bad3 <- runif(30); ok <- 1",
+    );
+    suspend_session(frontend, dir);
+    reset_session(frontend);
+
+    let mut bad2_file = vec![];
+    for name in ["bad1", "bad2", "bad3"] {
+        let path = object_path(dir, name);
+        let file = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &file[..file.len() / 2]).unwrap();
+        if name == "bad2" {
+            bad2_file = file;
+        }
+    }
+
+    let (prepare_id, reply) = restore(frontend, RestoreAction::Prepare, Some(dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    let messages = collect_until(frontend, |msg| matches!(msg, Message::RestoreComplete(_)));
+    let Some(Message::RestoreComplete(complete)) = messages.last() else {
+        unreachable!()
+    };
+    assert_eq!(complete.content.status, RestoreCompleteStatus::Partial);
+    assert_eq!(complete.content.failed.len(), 3);
+    (prepare_id, bad2_file)
+}
+
+/// A `partial` restore ends with a second `restore_complete{ok}` once each
+/// failed object is discarded, replaced by user code or loaded by a retry
+#[test]
+fn test_restore_partial_ends() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+    let (prepare_id, bad2_file) = restore_failed(&frontend, &dir);
+
+    let (_, reply) = restore(&frontend, RestoreAction::Discard, None, Some(vec!["bad1"]));
+    assert_eq!(reply.status, Status::Ok);
+    let messages = collect_until(
+        &frontend,
+        |msg| matches!(msg, Message::RestoreProgress(progress) if progress.content.state == RestoreObjectState::Discarded),
+    );
+    assert_eq!(restore_states(&messages), vec![(
+        String::from("bad1"),
+        RestoreObjectState::Discarded
+    )]);
+    assert_eq!(eval(&frontend, "exists(\"bad1\")"), "[1] FALSE");
+
+    let messages = frontend.execute_request_collect("bad3 <- 3");
+    assert_eq!(restore_states(&messages), vec![(
+        String::from("bad3"),
+        RestoreObjectState::Discarded
+    )]);
+    assert!(!messages
+        .iter()
+        .any(|msg| matches!(msg, Message::RestoreComplete(_))));
+
+    std::fs::write(object_path(&dir, "bad2"), &bad2_file).unwrap();
+    let (_, reply) = restore(&frontend, RestoreAction::Load, None, Some(vec!["bad2"]));
+    assert_eq!(reply.status, Status::Ok);
+    let messages = collect_until(&frontend, |msg| matches!(msg, Message::RestoreComplete(_)));
+    assert!(restore_states(&messages).contains(&(String::from("bad2"), RestoreObjectState::Loaded)));
+    let complete = messages.last().unwrap();
+    assert_eq!(parent_id(complete), prepare_id);
+    let Message::RestoreComplete(complete) = complete else {
+        unreachable!()
+    };
+    assert_eq!(complete.content.status, RestoreCompleteStatus::Ok);
+    assert!(complete.content.failed.is_empty());
+    assert_eq!(eval(&frontend, "length(bad2)"), "[1] 20");
+}
+
+/// `discard` without names drops every failed object, which leaves the
+/// variables pane, and ends the restore
+#[test]
+fn test_restore_discard_failed() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+    let (prepare_id, _) = restore_failed(&frontend, &dir);
+
+    let pane = Pane::open(&frontend);
+    collect_until(&frontend, |msg| pane.event(msg).is_some());
+
+    let (_, reply) = restore(&frontend, RestoreAction::Discard, None, None);
+    assert_eq!(reply.status, Status::Ok);
+    let messages = collect_until(&frontend, |msg| matches!(msg, Message::RestoreComplete(_)));
+    let mut states = restore_states(&messages);
+    states.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(states, vec![
+        (String::from("bad1"), RestoreObjectState::Discarded),
+        (String::from("bad2"), RestoreObjectState::Discarded),
+        (String::from("bad3"), RestoreObjectState::Discarded),
+    ]);
+    let complete = messages.last().unwrap();
+    assert_eq!(parent_id(complete), prepare_id);
+    let Message::RestoreComplete(complete) = complete else {
+        unreachable!()
+    };
+    assert_eq!(complete.content.status, RestoreCompleteStatus::Ok);
+
+    let result = pane.rpc(&frontend, "list", Value::Null);
+    let names: Vec<&str> = result["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|var| var["display_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["ok"]);
+    drain(&frontend);
 }
 
 #[test]

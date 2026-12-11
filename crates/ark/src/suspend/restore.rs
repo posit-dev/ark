@@ -35,6 +35,7 @@ use anyhow::anyhow;
 use crossbeam::channel::Sender;
 use harp::exec::RFunction;
 use harp::exec::RFunctionExt;
+use harp::raii::RLocalInterruptsSuspended;
 use harp::utils::r_promise_force_with_rollback;
 use harp::RObject;
 use libr::*;
@@ -79,7 +80,11 @@ struct Restore {
     quiet: bool,
     loading: bool,
     paused: bool,
+    /// Set once `restore_complete` is sent, `ok` or `partial`
     complete: bool,
+    /// Whether the last `restore_complete` was `partial`. The restore ends
+    /// with a second, `ok` one once no failed object remains.
+    partial: bool,
 }
 
 struct Entry {
@@ -139,7 +144,7 @@ pub(crate) fn handle_restore_request(
         },
         RestoreAction::Pause => restore.paused = true,
         RestoreAction::Discard => {
-            let keys = keys.unwrap_or_else(|| restore.pending_keys());
+            let keys = keys.unwrap_or_else(|| restore.discardable_keys());
             r_task::spawn(RTask::send_idle_without_capture(async move || {
                 discard(keys);
             }));
@@ -159,33 +164,52 @@ pub(crate) fn on_interrupt() {
     }
 }
 
-/// Runs on the R thread after each execution. Pending objects the user
-/// reassigned or removed are discarded.
+/// Runs on the R thread after each execution. Pending and failed objects
+/// the user reassigned or removed are discarded.
 pub(crate) fn on_did_execute() {
-    let candidates: Vec<(String, Vec<String>, u32)> = {
+    let candidates: Vec<(String, Vec<String>, u32, ObjectState)> = {
         let guard = RESTORE.lock().unwrap();
         let Some(restore) = guard.as_ref() else {
             return;
         };
-        if restore.complete {
+        if restore.complete && !restore.partial {
             return;
         }
         restore
             .objects
             .iter()
-            .filter(|(_, entry)| matches!(entry.state, ObjectState::Pending | ObjectState::Loading))
-            .map(|(key, entry)| (key.clone(), entry.names.clone(), entry.env_refs))
+            .filter(|(_, entry)| {
+                matches!(
+                    entry.state,
+                    ObjectState::Pending | ObjectState::Loading | ObjectState::Failed(_)
+                )
+            })
+            .map(|(key, entry)| {
+                (
+                    key.clone(),
+                    entry.names.clone(),
+                    entry.env_refs,
+                    entry.state.clone(),
+                )
+            })
             .collect()
     };
 
-    for (key, names, env_refs) in candidates {
+    for (key, names, env_refs, state) in candidates {
         let still_bound = names
             .iter()
             .any(|name| global_pending_key(name).as_deref() == Some(key.as_str()));
 
         // A load interrupted in user code leaves the object pending.
         // Objects environments refer to are left for the background loader.
-        if still_bound || env_refs > 0 {
+        if let ObjectState::Failed(_) = state {
+            if !still_bound {
+                set_state(&key, ObjectState::Discarded);
+            }
+        } else if still_bound || env_refs > 0 {
+            if state == ObjectState::Loading && still_bound {
+                r_call("suspend_rebind", &key).log_err();
+            }
             set_state(&key, ObjectState::Pending);
         } else {
             set_state(&key, ObjectState::Discarded);
@@ -270,6 +294,7 @@ fn prepare(parent: JupyterHeader, dir: PathBuf, iopub_tx: &Sender<IOPubMessage>)
         loading: false,
         paused: false,
         complete: false,
+        partial: false,
     });
 
     let (done_tx, done_rx) = crossbeam::channel::bounded(1);
@@ -413,7 +438,13 @@ async fn load() {
             return;
         };
 
-        if let LoadOutcome::Interrupted = load_key(&key) {
+        // The event loop runs with interrupts suspended. An interrupt aborts
+        // the object being loaded.
+        let outcome = {
+            let _interrupts = RLocalInterruptsSuspended::new(false);
+            load_key(&key)
+        };
+        if let LoadOutcome::Interrupted = outcome {
             if let Some(restore) = RESTORE.lock().unwrap().as_mut() {
                 restore.paused = true;
                 restore.loading = false;
@@ -489,28 +520,28 @@ fn load_key(key: &str) -> LoadOutcome {
     LoadOutcome::Done
 }
 
+/// Drops pending and failed objects
 fn discard(keys: Vec<String>) {
+    let state_of = |key: &str| {
+        RESTORE
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|restore| Some(restore.objects.get(key)?.state.clone()))
+    };
+
     for key in keys {
-        let pending = RESTORE.lock().unwrap().as_ref().is_some_and(|restore| {
-            restore
-                .objects
-                .get(&key)
-                .is_some_and(|entry| entry.state == ObjectState::Pending)
-        });
-        if !pending {
+        let Some(state) = state_of(&key) else {
+            continue;
+        };
+        if !matches!(state, ObjectState::Pending | ObjectState::Failed(_)) {
             continue;
         }
 
         r_call("suspend_discard", &key).log_err();
 
         // Unless environments needed it loaded
-        let still_pending = RESTORE.lock().unwrap().as_ref().is_some_and(|restore| {
-            restore
-                .objects
-                .get(&key)
-                .is_some_and(|entry| entry.state == ObjectState::Pending)
-        });
-        if still_pending {
+        if state_of(&key) == Some(state) {
             set_state(&key, ObjectState::Discarded);
         }
     }
@@ -537,8 +568,25 @@ fn global_pending_key(name: &str) -> Option<String> {
 }
 
 fn set_state(key: &str, state: ObjectState) {
-    if let Some(restore) = RESTORE.lock().unwrap().as_mut() {
+    let interrupted = {
+        let mut guard = RESTORE.lock().unwrap();
+        let Some(restore) = guard.as_mut() else {
+            return;
+        };
+        let was_loading = restore
+            .objects
+            .get(key)
+            .is_some_and(|entry| entry.state == ObjectState::Loading);
+        let interrupted = was_loading && state == ObjectState::Pending;
         restore.set_state(key, state);
+        interrupted
+    };
+
+    // The variables pane showed it as loading
+    if interrupted {
+        EVENTS
+            .pending_variables
+            .emit(state_variables(key, VariableLoadState::Pending));
     }
 }
 
@@ -555,10 +603,15 @@ impl Restore {
             .collect()
     }
 
-    fn pending_keys(&self) -> Vec<String> {
+    fn discardable_keys(&self) -> Vec<String> {
         self.order
             .iter()
-            .filter(|key| self.objects[*key].state == ObjectState::Pending)
+            .filter(|key| {
+                matches!(
+                    self.objects[*key].state,
+                    ObjectState::Pending | ObjectState::Failed(_)
+                )
+            })
             .cloned()
             .collect()
     }
@@ -643,12 +696,12 @@ impl Restore {
             .count() as u64
     }
 
-    /// Sends `restore_complete` once nothing is pending
+    /// Sends `restore_complete` once nothing is pending, and again with `ok`
+    /// once no failed object remains after a `partial` one
     fn complete_if_done(&mut self) {
-        if self.complete || self.quiet || self.pending_count() > 0 {
+        if self.quiet || self.pending_count() > 0 || (self.complete && !self.partial) {
             return;
         }
-        self.complete = true;
 
         let failed: Vec<FailedObject> = self
             .objects
@@ -661,10 +714,15 @@ impl Restore {
                 _ => None,
             })
             .collect();
-        let status = if failed.is_empty() {
-            RestoreCompleteStatus::Ok
-        } else {
+        if self.complete && !failed.is_empty() {
+            return;
+        }
+        self.complete = true;
+        self.partial = !failed.is_empty();
+        let status = if self.partial {
             RestoreCompleteStatus::Partial
+        } else {
+            RestoreCompleteStatus::Ok
         };
 
         self.iopub_tx
@@ -701,13 +759,16 @@ unsafe extern "C-unwind" fn ps_suspend_restore_event(
         EVENTS.environment_changed.emit(());
     }
     if loading {
-        EVENTS.variables_loading.emit(loading_variables(&key));
+        EVENTS
+            .pending_variables
+            .emit(state_variables(&key, VariableLoadState::Loading));
     }
     Ok(harp::r_null())
 }
 
-/// Records of the global names still bound to the pending object `key`
-fn loading_variables(key: &str) -> Vec<Variable> {
+/// Records, as `state`, of the global names still bound to the pending
+/// object `key`
+fn state_variables(key: &str, state: VariableLoadState) -> Vec<Variable> {
     let names = RESTORE
         .lock()
         .unwrap()
@@ -717,7 +778,7 @@ fn loading_variables(key: &str) -> Vec<Variable> {
     names
         .iter()
         .filter(|name| global_pending_key(name).as_deref() == Some(key))
-        .filter_map(|name| pending::loading_variable(name, key))
+        .filter_map(|name| pending::state_variable(name, key, state.clone()))
         .collect()
 }
 

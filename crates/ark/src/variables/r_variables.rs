@@ -19,6 +19,7 @@ use amalthea::comm::variables_comm::RefreshParams;
 use amalthea::comm::variables_comm::UpdateParams;
 use amalthea::comm::variables_comm::Variable;
 use amalthea::comm::variables_comm::VariableList;
+use amalthea::comm::variables_comm::VariableLoadState;
 use amalthea::comm::variables_comm::VariablesBackendReply;
 use amalthea::comm::variables_comm::VariablesBackendRequest;
 use amalthea::comm::variables_comm::VariablesFrontendEvent;
@@ -159,14 +160,15 @@ impl RVariables {
             }
         });
 
-        // Pending objects that start loading are shown as such right away.
+        // Pending objects that start loading, or go back to pending after an
+        // interrupted load, are shown as such right away.
         // This runs on the R thread, which is busy loading them, so this
         // thread, possibly waiting on R, isn't involved.
         let loading_id = self.is_global.then(|| {
             let outgoing_tx = self.comm.outgoing_tx.clone();
             let version = Arc::clone(&self.version);
             let refreshed = Arc::clone(&self.refreshed);
-            EVENTS.variables_loading.listen(move |assigned| {
+            EVENTS.pending_variables.listen(move |assigned| {
                 if assigned.is_empty() || !refreshed.load(Ordering::Acquire) {
                     return;
                 }
@@ -230,7 +232,7 @@ impl RVariables {
 
         EVENTS.environment_changed.remove(listen_id);
         if let Some(id) = loading_id {
-            EVENTS.variables_loading.remove(id);
+            EVENTS.pending_variables.remove(id);
         }
 
         if !user_initiated_close {
@@ -325,7 +327,7 @@ impl RVariables {
         let variable = r_task(|| {
             let env = self.env.get().sexp;
             let key = pending::binding_pending_key(env, name)?;
-            pending::loading_variable(name, &key)
+            pending::state_variable(name, &key, VariableLoadState::Loading)
         });
         let Some(variable) = variable else {
             return;
