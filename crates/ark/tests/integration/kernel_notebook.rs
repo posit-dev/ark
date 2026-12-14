@@ -1,5 +1,6 @@
 use amalthea::fixtures::dummy_frontend::ExecuteRequestOptions;
 use ark_test::DummyArkFrontendNotebook;
+use ark_test::SourceFile;
 
 #[test]
 fn test_notebook_execute_request() {
@@ -365,4 +366,131 @@ fn test_notebook_ask_new_page_prompt_shows_complete_page() {
 
     frontend.recv_iopub_idle();
     assert_eq!(frontend.recv_shell_execute_reply(), input.execution_count);
+}
+
+#[test]
+fn test_notebook_unshown_page_kept_when_held_plot_starts_next_page() {
+    let frontend = DummyArkFrontendNotebook::lock();
+
+    // The first page is drawn without a hold, so the frontend doesn't have it
+    // yet when `plot.default()` holds the device and starts the next page.
+    // It must still open its own plot, before the second page, and not be
+    // dropped (posit-dev/positron#16013). A ggplot followed by a base plot
+    // in one notebook cell is the usual way to get here.
+    let code = "plot.new()
+plot.window(c(0, 1), c(0, 1))
+points(0.5, 0.5, col = 'red', pch = 16, cex = 4)
+plot(1:10)";
+    frontend.send_execute_request(code, ExecuteRequestOptions::default());
+    frontend.recv_iopub_busy();
+    let input = frontend.recv_iopub_execute_input();
+    assert_eq!(input.code, code);
+
+    let page_1 = frontend.recv_iopub_display_data_content();
+    let page_2 = frontend.recv_iopub_display_data_content();
+    assert_ne!(
+        page_1.transient["display_id"],
+        page_2.transient["display_id"]
+    );
+
+    frontend.recv_iopub_idle();
+    assert_eq!(frontend.recv_shell_execute_reply(), input.execution_count);
+
+    // The second display is `plot(1:10)`, so the pages arrive in order
+    let code = "plot(1:10)";
+    frontend.send_execute_request(code, ExecuteRequestOptions::default());
+    frontend.recv_iopub_busy();
+    let input = frontend.recv_iopub_execute_input();
+    let reference = frontend.recv_iopub_display_data_content();
+    frontend.recv_iopub_idle();
+    assert_eq!(frontend.recv_shell_execute_reply(), input.execution_count);
+
+    assert_eq!(page_2.data["image/png"], reference.data["image/png"]);
+    assert_ne!(page_1.data["image/png"], reference.data["image/png"]);
+}
+
+#[test]
+fn test_notebook_unshown_page_kept_at_input_prompt_while_held() {
+    let frontend = DummyArkFrontendNotebook::lock();
+
+    let options = ExecuteRequestOptions {
+        allow_stdin: true,
+        ..Default::default()
+    };
+
+    // The first page is drawn before `dev.hold()`, and `plot.default()` starts
+    // the next page while the device is still held. The first page must open
+    // its plot before `readline()` waits, not only at `dev.flush()`
+    // (posit-dev/positron#7680, posit-dev/positron#16013).
+    let code = "local({
+        plot.new()
+        plot.window(c(0, 1), c(0, 1))
+        points(0.5, 0.5, col = 'red', pch = 16, cex = 4)
+        invisible(dev.hold())
+        plot(1:10)
+        invisible(readline('Continue? '))
+        invisible(dev.flush())
+    })";
+    frontend.send_execute_request(code, options);
+    frontend.recv_iopub_busy();
+    let input = frontend.recv_iopub_execute_input();
+    assert_eq!(input.code, code);
+
+    assert_eq!(frontend.recv_stdin_input_request(), "Continue? ");
+
+    // R can't continue until we reply, so this page was sent before the prompt
+    let page_1 = frontend.recv_iopub_display_data_content();
+
+    frontend.send_stdin_input_reply(String::new());
+
+    // The page drawn while held appears at `dev.flush()`
+    let page_2 = frontend.recv_iopub_display_data_content();
+    assert_ne!(
+        page_1.transient["display_id"],
+        page_2.transient["display_id"]
+    );
+
+    frontend.recv_iopub_idle();
+    assert_eq!(frontend.recv_shell_execute_reply(), input.execution_count);
+}
+
+#[test]
+fn test_notebook_held_new_page_keeps_source_origin() {
+    let frontend = DummyArkFrontendNotebook::lock();
+
+    // The sourced page isn't sent before `plot.default()` holds the device and
+    // starts the next page, so it opens its plot after `source()` returns. It
+    // must keep the origin captured while it was drawn (posit-dev/positron#16013).
+    let file = SourceFile::new("plot.new()\nplot.window(c(0, 1), c(0, 1))\npoints(0.5, 0.5)\n");
+    let code = format!("source('{}')\nplot(1:10)", file.path);
+    frontend.send_execute_request(&code, ExecuteRequestOptions::default());
+    frontend.recv_iopub_busy();
+    let input = frontend.recv_iopub_execute_input();
+
+    let sourced = frontend.recv_iopub_display_data_content();
+    let console = frontend.recv_iopub_display_data_content();
+
+    frontend.recv_iopub_idle();
+    assert_eq!(frontend.recv_shell_execute_reply(), input.execution_count);
+
+    let sourced_metadata = get_metadata(&frontend, &sourced.transient["display_id"]);
+    assert!(sourced_metadata.contains(&format!("$origin_uri\n[1] \"{}\"", file.uri_id)));
+
+    let console_metadata = get_metadata(&frontend, &console.transient["display_id"]);
+    assert!(console_metadata.contains("$origin_uri\n[1] \"\""));
+}
+
+fn get_metadata(frontend: &DummyArkFrontendNotebook, display_id: &serde_json::Value) -> String {
+    let Some(display_id) = display_id.as_str() else {
+        panic!("Display ID is not a string: {display_id}");
+    };
+
+    let code = format!(".ps.graphics.get_metadata('{display_id}')");
+    frontend.send_execute_request(&code, ExecuteRequestOptions::default());
+    frontend.recv_iopub_busy();
+    frontend.recv_iopub_execute_input();
+    let result = frontend.recv_iopub_execute_result();
+    frontend.recv_iopub_idle();
+    frontend.recv_shell_execute_reply();
+    result
 }
