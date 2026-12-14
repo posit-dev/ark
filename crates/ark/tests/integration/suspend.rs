@@ -303,6 +303,7 @@ fn test_suspend_unserializable_block() {
     assert_eq!(reply.status, Status::Error);
     assert_eq!(reply.blockers[0].kind, "unserializable");
     assert_eq!(reply.blockers[0].objects, vec![String::from("con")]);
+    assert!(reply.estimate_bytes.unwrap() > 0);
 
     let (_, reply) = suspend(
         &frontend,

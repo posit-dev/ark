@@ -115,14 +115,18 @@ fn check(unserializable: Unserializable) -> SuspendReply {
         return SuspendReply::ok();
     };
 
-    if unserializable == Unserializable::Block && !survey.unserializable.is_empty() {
-        return SuspendReply::blocked(vec![unserializable_blocker(survey.unserializable)]);
-    }
+    // Report the size even when blocked, so the supervisor can check the space
+    // for a suspend that skips the unserializable objects.
+    let reply = if unserializable == Unserializable::Block && !survey.unserializable.is_empty() {
+        SuspendReply::blocked(vec![unserializable_blocker(survey.unserializable)])
+    } else {
+        SuspendReply::ok()
+    };
 
     SuspendReply {
         estimate_bytes: Some(survey.bytes),
         object_count: Some(survey.objects),
-        ..SuspendReply::ok()
+        ..reply
     }
 }
 
