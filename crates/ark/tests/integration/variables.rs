@@ -301,6 +301,16 @@ fn test_variables_list() {
         })
         .unwrap();
 
+    // The delete is reported as an update before the reply
+    let CommMsg::Data(data) = iopub_rx.recv_comm_msg() else {
+        panic!("Expected data message");
+    };
+    let evt: VariablesFrontendEvent = serde_json::from_value(data).unwrap();
+    let VariablesFrontendEvent::Update(params) = evt else {
+        panic!("Expected update event");
+    };
+    assert_eq!(params.removed, vec!["a"]);
+
     let data = match iopub_rx.recv_comm_msg() {
         CommMsg::Rpc {
             id: reply_id, data, ..
@@ -670,4 +680,122 @@ fn test_query_table_summary() {
         let code = "rm(test_df, test_matrix, non_table_obj)";
         harp::parse_eval_global(code).unwrap();
     });
+}
+
+/// `Delete` must `update()` ark's side of the bindings too, otherwise:
+/// - if you rebind to the same name it might never be reported
+/// - ark keeps that deleted object from being gc'd until the next `update()`
+///
+/// ```r
+/// y <- 1:10
+/// x <- y
+///
+/// # Delete `x` from the variables pane.
+/// # Assume ark's bindings didn't `update()` to drop `x`
+/// # on the ark side.
+///
+/// # Now do this. Ark's bindings already have `x` saved,
+/// # so it doesn't report an `Update` and the frontend
+/// # doesn't change! Bad!
+/// x <- y
+/// ```
+#[test]
+fn test_variables_delete_then_rebind_same_object() {
+    let test_env = r_task(|| unsafe {
+        let env = RFunction::new("base", "new.env")
+            .param("parent", R_EmptyEnv)
+            .call()
+            .unwrap();
+        RThreadSafe::new(env)
+    });
+    let value = r_task(|| unsafe { RThreadSafe::new(RObject::new(Rf_ScalarInteger(123))) });
+
+    // Bind `x` and `y` to the same value
+    r_task(|| {
+        r_envir_set("x", value.get().sexp, test_env.get().sexp);
+        r_envir_set("y", value.get().sexp, test_env.get().sexp);
+    });
+
+    let (iopub_tx, iopub_rx) = bounded::<IOPubMessage>(10);
+    let comm = CommSocket::new(
+        CommInitiator::FrontEnd,
+        String::from("test-delete-rebind-comm-id"),
+        String::from("positron.environment"),
+        iopub_tx.clone(),
+    );
+    let incoming_tx = comm.incoming_tx.clone();
+    r_task(|| {
+        RVariables::start(test_env.get().clone(), comm.clone());
+    });
+
+    let CommMsg::Data(data) = iopub_rx.recv_comm_msg() else {
+        panic!("Expected data message");
+    };
+    let evt: VariablesFrontendEvent = serde_json::from_value(data).unwrap();
+    let VariablesFrontendEvent::Refresh(params) = evt else {
+        panic!("Expected refresh event");
+    };
+    let names: Vec<&str> = params
+        .variables
+        .iter()
+        .map(|variable| variable.display_name.as_str())
+        .collect();
+    assert_eq!(names, vec!["x", "y"]);
+
+    // Frontend requests that `x` is deleted.
+    // This is where ark must also `update()` to keep its list in sync.
+    let request_id = String::from("delete-rebind-id");
+    incoming_tx
+        .send(CommMsg::Rpc {
+            id: request_id.clone(),
+            parent_header: dummy_jupyter_header(),
+            data: serde_json::to_value(VariablesBackendRequest::Delete(DeleteParams {
+                names: vec![String::from("x")],
+            }))
+            .unwrap(),
+        })
+        .unwrap();
+
+    let CommMsg::Data(data) = iopub_rx.recv_comm_msg() else {
+        panic!("Expected data message");
+    };
+    let evt: VariablesFrontendEvent = serde_json::from_value(data).unwrap();
+    let VariablesFrontendEvent::Update(params) = evt else {
+        panic!("Expected update event");
+    };
+    assert!(params.assigned.is_empty());
+    assert_eq!(params.removed, vec!["x"]);
+
+    let CommMsg::Rpc {
+        id: reply_id, data, ..
+    } = iopub_rx.recv_comm_msg()
+    else {
+        panic!("Expected RPC message");
+    };
+    assert_eq!(reply_id, request_id);
+    let reply: VariablesBackendReply = serde_json::from_value(data).unwrap();
+    let VariablesBackendReply::DeleteReply(deleted) = reply else {
+        panic!("Expected delete reply");
+    };
+    assert_eq!(deleted, ["x"]);
+
+    // Now bind `x` to the value again.
+    // This should cause an `Update` event so the frontend will update.
+    r_task(|| {
+        r_envir_set("x", value.get().sexp, test_env.get().sexp);
+    });
+    EVENTS.environment_changed.emit(());
+
+    let CommMsg::Data(data) = iopub_rx.recv_comm_msg() else {
+        panic!("Expected data message");
+    };
+    let evt: VariablesFrontendEvent = serde_json::from_value(data).unwrap();
+    let VariablesFrontendEvent::Update(params) = evt else {
+        panic!("Expected update event");
+    };
+    assert_eq!(params.assigned.len(), 1);
+    assert_eq!(params.assigned[0].display_name, "x");
+    assert!(params.removed.is_empty());
+
+    incoming_tx.send(CommMsg::Close).unwrap();
 }

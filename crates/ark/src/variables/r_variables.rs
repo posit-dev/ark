@@ -251,14 +251,6 @@ impl RVariables {
             },
             VariablesBackendRequest::Delete(params) => {
                 self.delete(params.names.clone())?;
-                Ok(VariablesBackendReply::DeleteReply(params.names))
-            VariablesBackendRequest::Clear(params) => {
-                self.clear(params.include_hidden_objects)?;
-                self.update();
-                Ok(VariablesBackendReply::ClearReply())
-            },
-            VariablesBackendRequest::Delete(params) => {
-                self.delete(params.names.clone())?;
                 self.update();
                 Ok(VariablesBackendReply::DeleteReply(params.names))
             },
