@@ -230,8 +230,11 @@ impl RVariables {
     ) -> anyhow::Result<VariablesBackendReply> {
         match req {
             VariablesBackendRequest::List => {
-                // Code evaluated outside the console changes the environment
-                // without an environment change event, so catch up first
+                // Code evaluated outside the console can change the environment
+                // without an environment change event. This includes
+                // `handle_evaluate_code()` (though it's possible we should force this
+                // one to emit an environment change!), `later::later()` callbacks, and
+                // Shiny handlers.
                 self.update();
                 let list = self.list_variables();
                 let count = list.len() as i64;
