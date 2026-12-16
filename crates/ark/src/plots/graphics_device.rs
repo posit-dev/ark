@@ -224,9 +224,11 @@ pub(crate) struct DeviceContext {
     source_context_stack: RefCell<Vec<String>>,
 
     /// Snapshot the origin at draw time because `source()` can pop its context
-    /// before `process_changes()` runs. The snapshot is tagged with `PlotId` so a
-    /// stale origin can't be attributed to a later page.
-    pending_origin: RefCell<Option<(PlotId, Option<PlotOrigin>)>>,
+    /// before `process_changes()` runs. Snapshots are keyed by `PlotId` so a
+    /// stale origin can't be attributed to a later page, and so a held page
+    /// that opens a new plot at release keeps its own origin while the next
+    /// page is drawn (posit-dev/positron#16013).
+    pending_origins: RefCell<HashMap<PlotId, Option<PlotOrigin>>>,
 }
 
 impl std::fmt::Debug for DeviceContext {
@@ -260,7 +262,7 @@ impl DeviceContext {
             is_replaying: Cell::new(false),
             execution_context: RefCell::new(None),
             source_context_stack: RefCell::new(Vec::new()),
-            pending_origin: RefCell::new(None),
+            pending_origins: RefCell::new(HashMap::new()),
         }
     }
 
@@ -377,14 +379,11 @@ impl DeviceContext {
     }
 
     fn set_pending_origin(&self, origin: Option<PlotOrigin>) {
-        self.pending_origin.replace(Some((self.id(), origin)));
+        self.pending_origins.borrow_mut().insert(self.id(), origin);
     }
 
     fn has_pending_origin(&self) -> bool {
-        match self.pending_origin.borrow().as_ref() {
-            Some((page, _)) => *page == self.id(),
-            None => false,
-        }
+        self.pending_origins.borrow().contains_key(&self.id())
     }
 
     /// Deactivation hook
@@ -427,22 +426,31 @@ impl DeviceContext {
             return;
         }
 
+        // Open the held pages that the frontend hasn't seen before the hold is
+        // released. They come before the current page, and rendering them
+        // calls `process_changes()` again (it replays a recording on another
+        // device, which deactivates ours). While the device is still held, that
+        // nested call defers the current page instead of sending it first
+        // (posit-dev/positron#16013).
+        if level <= 0 {
+            self.process_held_new_pages(console);
+        }
+
         let held_pages = self.state.borrow_mut().on_hold_level(level);
         let Some(held_pages) = held_pages else {
             return;
         };
 
         // The held pages are already out of the state, so the nested
-        // `process_changes()` calls that rendering causes (it replays a
-        // recording on another device, which deactivates ours) can't send
-        // them twice. A new page's display or comm open can reach the frontend
+        // `process_changes()` calls that rendering causes can't send them
+        // twice. A new page's display or comm open can reach the frontend
         // before an earlier page's update. Frontends match updates by display
         // ID or comm ID, so this order is fine.
         self.process_changes(console);
 
-        for id in held_pages {
-            log::trace!("Processing held changes for plot `id` {id}");
-            self.process_update_plot(&id, console);
+        for notification in held_pages {
+            log::trace!("Processing held changes: {notification:?}");
+            self.send_notification(notification, console);
         }
     }
 
@@ -491,6 +499,14 @@ impl DeviceContext {
 
         self.state.borrow_mut().on_new_page();
         self.located_display_list_length.replace(None);
+
+        // Only a held page that still opens a new plot needs its origin. Drop
+        // the rest, such as a page drawn entirely while held or a shown page
+        // that only got updates.
+        let state = self.state.borrow();
+        self.pending_origins
+            .borrow_mut()
+            .retain(|id, _| state.is_held_new_page(id));
     }
 
     fn id(&self) -> PlotId {
@@ -534,14 +550,13 @@ impl DeviceContext {
     }
 
     /// Take the origin captured at drawing time for this page. Falls back to
-    /// capturing the origin now if the snapshot is missing or belongs to an
-    /// earlier page.
+    /// capturing the origin now if the page has no snapshot.
     fn take_pending_origin(&self, id: &PlotId, ctx: &ExecutionContext) -> Option<PlotOrigin> {
-        let pending = self.pending_origin.borrow_mut().take();
+        let pending = self.pending_origins.borrow_mut().remove(id);
 
         match pending {
-            Some((page, origin)) if page == *id => origin,
-            _ => self.capture_plot_origin(ctx),
+            Some(origin) => origin,
+            None => self.capture_plot_origin(ctx),
         }
     }
 
@@ -804,12 +819,19 @@ impl DeviceContext {
     /// the hold, we record now, so drawing done while held on a page that was
     /// partly drawn before the hold can appear at the prompt instead of at
     /// `dev.flush()`.
+    ///
+    /// Earlier held pages that were drawn before the hold, but that the
+    /// frontend hasn't seen, open their plots first. A held plotting function
+    /// such as `plot.default()` can start a new page before the prompt, so
+    /// those pages are no longer the current page (posit-dev/positron#16013).
     #[tracing::instrument(level = "trace", skip_all)]
     pub(crate) fn process_changes_before_input(self: &Rc<Self>, console: &Console) {
         if !self.state.borrow().is_held() {
             self.process_changes(console);
             return;
         }
+
+        self.process_held_new_pages(console);
 
         let changes = self.state.borrow_mut().take_pre_hold_changes();
         let Some(changes) = changes else {
@@ -831,6 +853,17 @@ impl DeviceContext {
         self.state
             .borrow_mut()
             .on_pre_hold_changes_sent(sent.redrawn);
+    }
+
+    /// Open the held pages that the frontend hasn't seen, while the device
+    /// stays held. Call this before the current page is sent, so the pages
+    /// reach the frontend in order.
+    fn process_held_new_pages(self: &Rc<Self>, console: &Console) {
+        let new_pages = self.state.borrow_mut().take_held_new_pages();
+        for id in new_pages {
+            log::trace!("Processing held new plot `id` {id}");
+            self.process_new_plot(&id, console);
+        }
     }
 
     fn send_notification(self: &Rc<Self>, notification: Notification, console: &Console) {

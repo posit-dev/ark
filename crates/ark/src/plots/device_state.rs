@@ -71,15 +71,19 @@ enum Hold {
         /// plot" (posit-dev/positron#7680).
         has_pre_hold_changes: bool,
 
-        /// Earlier pages that need a final update when the hold is released.
+        /// Earlier pages that still need a notification when the hold is
+        /// released.
         ///
         /// Code that holds the device around `plot.new()`, for example
         /// `plot.default()` or `bxp()`, means the `before.plot.new` hook can
         /// only record the previous page and defer its notification. When the
         /// new page starts, the previous page moves here so its final state
-        /// still reaches the frontend after the release, instead of being lost
-        /// (posit-dev/positron#17240).
-        pages: Vec<PlotId>,
+        /// still reaches the frontend after the release, instead of being lost.
+        /// A page the frontend has seen gets an update
+        /// (posit-dev/positron#17240). A page the frontend hasn't seen, but
+        /// that was drawn before the hold, opens a new plot
+        /// (posit-dev/positron#16013).
+        pages: Vec<Notification>,
     },
 }
 
@@ -91,6 +95,14 @@ pub(crate) enum Notification {
 
     /// Update a plot the frontend has already seen.
     Update(PlotId),
+}
+
+impl Notification {
+    fn id(&self) -> &PlotId {
+        match self {
+            Notification::New(id) | Notification::Update(id) => id,
+        }
+    }
 }
 
 /// A page to send before R waits for input while the device is held. Pass it
@@ -167,8 +179,10 @@ impl DeviceState {
     /// The device's `dev.hold()` level changed to `level`.
     ///
     /// Returns the held pages if this releases the hold. The caller processes
-    /// the current page and then sends an update for each held page.
-    pub(crate) fn on_hold_level(&mut self, level: i32) -> Option<Vec<PlotId>> {
+    /// the current page and then sends the notification for each held page.
+    /// Call [DeviceState::take_held_new_pages] first, so new plots reach the
+    /// frontend before the current page.
+    pub(crate) fn on_hold_level(&mut self, level: i32) -> Option<Vec<Notification>> {
         // Be extra safe and check `level <= 0` rather than just `level == 0`
         // in case our shadowed device returns a negative `level`
         let is_released = level <= 0;
@@ -190,11 +204,42 @@ impl DeviceState {
         }
     }
 
+    /// Take the held pages that open a new plot, while the device stays held.
+    ///
+    /// These pages come before the current page, so the caller sends them
+    /// before it releases the hold or sends the current page's pre-hold
+    /// changes at an input prompt. Rendering a page can call
+    /// `process_changes()` again, and while the device is held that call
+    /// defers the current page instead of sending it first.
+    pub(crate) fn take_held_new_pages(&mut self) -> Vec<PlotId> {
+        let Hold::Held { pages, .. } = &mut self.hold else {
+            return Vec::new();
+        };
+
+        let (new, updates): (Vec<_>, Vec<_>) = mem::take(pages)
+            .into_iter()
+            .partition(|page| matches!(page, Notification::New(_)));
+        *pages = updates;
+
+        new.into_iter().map(|page| page.id().clone()).collect()
+    }
+
+    /// Whether the held page `id` opens a new plot when the hold is released.
+    pub(crate) fn is_held_new_page(&self, id: &PlotId) -> bool {
+        let Hold::Held { pages, .. } = &self.hold else {
+            return false;
+        };
+        pages
+            .iter()
+            .any(|page| matches!(page, Notification::New(held) if held == id))
+    }
+
     /// A new page started.
     ///
-    /// Only pages the frontend has already seen are owed an update. A page
-    /// that was never shown stays hidden, so `dev.hold()` still suppresses
-    /// intermediate pages.
+    /// A page the frontend has already seen is owed an update. A page that
+    /// was never shown is owed a new plot only if it was drawn before the
+    /// hold started. A page drawn entirely while held stays hidden, so
+    /// `dev.hold()` still suppresses intermediate pages.
     pub(crate) fn on_new_page(&mut self) {
         // Unsent changes carry over to the new page, so it is sent even if
         // nothing is drawn on it. `before.plot.new` and `before.grid.newpage`
@@ -213,10 +258,14 @@ impl DeviceState {
         else {
             return;
         };
-        *has_pre_hold_changes = false;
+        let drawn_before_hold = mem::take(has_pre_hold_changes);
 
-        if matches!(previous.state, PageState::Deferred { .. }) && previous.shown {
-            pages.push(previous.id);
+        if matches!(previous.state, PageState::Deferred { .. }) {
+            if previous.shown {
+                pages.push(Notification::Update(previous.id));
+            } else if drawn_before_hold {
+                pages.push(Notification::New(previous.id));
+            }
         }
     }
 
@@ -235,7 +284,7 @@ impl DeviceState {
     /// The frontend closed the plot `id`.
     pub(crate) fn on_plot_closed(&mut self, id: &PlotId) {
         if let Hold::Held { pages, .. } = &mut self.hold {
-            pages.retain(|held| held != id);
+            pages.retain(|held| held.id() != id);
         }
 
         // If the current page is closed, move to a new page that the frontend
@@ -360,8 +409,6 @@ impl Page {
 
 #[cfg(test)]
 mod tests {
-    use std::slice;
-
     use super::*;
 
     /// Draw on the current page and record it, as `process_changes()` does.
@@ -378,7 +425,7 @@ mod tests {
         state.on_recorded(&id, recorded)
     }
 
-    fn held_pages(state: &DeviceState) -> &[PlotId] {
+    fn held_pages(state: &DeviceState) -> &[Notification] {
         match &state.hold {
             Hold::Released => &[],
             Hold::Held { pages, .. } => pages,
@@ -476,11 +523,15 @@ mod tests {
         let second = state.id().clone();
 
         assert_ne!(first, second);
-        assert_eq!(held_pages(&state), slice::from_ref(&first));
+        assert_eq!(held_pages(&state), [Notification::Update(first.clone())]);
 
         // The new page starts with changes, so it is sent at release
         assert_eq!(state.page.state, PageState::Drawn);
-        assert_eq!(state.on_hold_level(0), Some(vec![first]));
+        assert_eq!(state.take_held_new_pages(), []);
+        assert_eq!(
+            state.on_hold_level(0),
+            Some(vec![Notification::Update(first)])
+        );
         assert_eq!(record(&mut state, true), Some(Notification::New(second)));
     }
 
@@ -492,6 +543,33 @@ mod tests {
         state.on_new_page();
 
         assert_eq!(held_pages(&state), []);
+    }
+
+    #[test]
+    fn test_held_new_page_keeps_unshown_page_drawn_before_hold() {
+        // A page drawn without a hold and not sent yet, for example a ggplot
+        // before `plot.default()` holds the device to start the next page
+        // (posit-dev/positron#16013)
+        let mut state = DeviceState::new();
+        let first = state.id().clone();
+        state.on_draw();
+
+        state.on_hold_level(1);
+        record(&mut state, true);
+        state.on_new_page();
+        let second = state.id().clone();
+        assert_eq!(held_pages(&state), [Notification::New(first.clone())]);
+        assert!(state.is_held_new_page(&first));
+        assert!(!state.is_held_new_page(&second));
+
+        // The page opens a new plot before the release, so it comes before
+        // the current page
+        assert_eq!(state.take_held_new_pages(), [first]);
+        assert!(state.is_held());
+        assert_eq!(held_pages(&state), []);
+
+        assert_eq!(state.on_hold_level(0), Some(vec![]));
+        assert_eq!(record(&mut state, true), Some(Notification::New(second)));
     }
 
     #[test]
@@ -550,7 +628,7 @@ mod tests {
         state.on_hold_level(1);
         draw_and_process(&mut state);
         state.on_new_page();
-        assert_eq!(held_pages(&state), slice::from_ref(&first));
+        assert_eq!(held_pages(&state), [Notification::Update(first.clone())]);
 
         state.on_plot_closed(&first);
         assert_eq!(held_pages(&state), []);
@@ -668,7 +746,7 @@ mod tests {
 
         // The page is shown, so a new page while held still owes it an update
         state.on_new_page();
-        assert_eq!(held_pages(&state), slice::from_ref(&id));
+        assert_eq!(held_pages(&state), [Notification::Update(id)]);
     }
 
     #[test]
