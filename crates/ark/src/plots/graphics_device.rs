@@ -63,6 +63,8 @@ use libr::Rboolean;
 use libr::Rboolean_FALSE;
 use libr::Rboolean_TRUE;
 use libr::SEXP;
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::json;
 use stdext::result::ResultExt;
 use stdext::unwrap;
@@ -113,7 +115,8 @@ struct WrappedDeviceCallbacks {
     newPage: Cell<Option<unsafe extern "C-unwind" fn(pGEcontext, pDevDesc)>>,
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub(crate) struct PlotId(String);
 
 impl PlotId {
@@ -138,6 +141,14 @@ struct ExecutionContext {
     /// fill in a missing dimension. These take precedence over the
     /// `ark.plot.width`/`ark.plot.height` options.
     fig_size: FigSize,
+}
+
+/// A plot of the Plots pane, as a suspend saves it
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SuspendedPlot {
+    pub id: PlotId,
+    pub metadata: PlotMetadata,
+    pub intrinsic_size: Option<IntrinsicSize>,
 }
 
 /// Per-plot context captured at creation time.
@@ -723,6 +734,110 @@ impl DeviceContext {
                     settings: Some(settings.into()),
                 }))
             },
+        }
+    }
+
+    /// The plots of the Plots pane, oldest first
+    pub(crate) fn suspended_plots(&self) -> anyhow::Result<Vec<SuspendedPlot>> {
+        let ids: Vec<String> = RFunction::from("recording_ids")
+            .call_in(ARK_ENVS.positron_ns)?
+            .try_into()?;
+
+        let comm_ids = self.comm_ids.borrow();
+        let contexts = self.plot_contexts.borrow();
+        let plots = ids
+            .into_iter()
+            .map(PlotId)
+            .filter(|id| comm_ids.contains_key(id))
+            .filter_map(|id| {
+                let context = contexts.get(&id)?;
+                Some(SuspendedPlot {
+                    metadata: context.metadata.clone(),
+                    intrinsic_size: context.intrinsic_size.clone(),
+                    id,
+                })
+            })
+            .collect();
+        Ok(plots)
+    }
+
+    /// The plot on the Ark device, if it is in the Plots pane
+    pub(crate) fn current_plot(&self) -> Option<PlotId> {
+        self.device.get()?;
+        let id = self.id();
+        self.comm_ids.borrow().contains_key(&id).then_some(id)
+    }
+
+    pub(crate) fn kind_counters(&self) -> HashMap<String, u32> {
+        self.kind_counters.borrow().clone()
+    }
+
+    /// Opens a plot comm for each plot restored from a suspend, whose
+    /// recordings are restored, and replays `current` on the Ark device.
+    pub(crate) fn restore_plots(
+        self: &Rc<Self>,
+        plots: Vec<SuspendedPlot>,
+        current: Option<PlotId>,
+        kind_counters: HashMap<String, u32>,
+        console: &Console,
+    ) {
+        for (kind, count) in kind_counters {
+            let mut counters = self.kind_counters.borrow_mut();
+            let counter = counters.entry(kind).or_insert(0);
+            *counter = (*counter).max(count);
+        }
+
+        for plot in plots {
+            // Without a pre-render: the frontend renders the plots it shows
+            let open_data = json!({ "name": plot.metadata.name, "kind": plot.metadata.kind });
+            self.plot_contexts
+                .borrow_mut()
+                .insert(plot.id.clone(), PlotContext {
+                    metadata: plot.metadata,
+                    intrinsic_size: plot.intrinsic_size,
+                });
+
+            let plot_comm = PlotComm {
+                id: plot.id.clone(),
+                open_data,
+                device_context: Rc::clone(self),
+            };
+            match console.comm_open_backend(PLOT_COMM_NAME, Box::new(plot_comm)) {
+                Ok(comm_id) => {
+                    self.comm_ids.borrow_mut().insert(plot.id, comm_id);
+                },
+                Err(err) => {
+                    log::error!("Failed to register restored plot comm: {err:?}");
+                },
+            }
+        }
+
+        let Some(current) = current else {
+            return;
+        };
+        if !self.comm_ids.borrow().contains_key(&current) {
+            return;
+        }
+        self.replay_restored(current);
+    }
+
+    /// Replays a restored plot on the Ark device, so drawing continues on it.
+    /// Like the replay in [DeviceContext::set_pane_size], this is not a plot
+    /// change.
+    fn replay_restored(&self, id: PlotId) {
+        let _interactive = RLocalInteractive::new(false);
+        self.is_replaying.set(true);
+        let result = r_sandbox(|| {
+            RFunction::from("replay_on_device")
+                .param("id", id.clone())
+                .call_in(ARK_ENVS.positron_ns)
+        })
+        .and_then(|result| result);
+        self.is_replaying.set(false);
+
+        match result {
+            Ok(_) => self.state.borrow_mut().on_restored(id),
+            Err(err) => log::warn!("Can't replay the restored plot {id}: {err:?}"),
         }
     }
 

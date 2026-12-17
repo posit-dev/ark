@@ -17,6 +17,7 @@ use amalthea::comm::variables_comm::Variable;
 use amalthea::comm::variables_comm::VariableLoadState;
 use amalthea::comm::variables_comm::VariablesFrontendEvent;
 use amalthea::fixtures::dummy_frontend::ExecuteRequestOptions;
+use amalthea::wire::comm_close::CommClose;
 use amalthea::wire::comm_msg::CommWireMsg;
 use amalthea::wire::comm_open::CommOpen;
 use amalthea::wire::jupyter_message::Message;
@@ -36,6 +37,7 @@ use amalthea::wire::suspend::Unserializable;
 use ark::r_task::r_task;
 use ark::variables::pending;
 use ark_test::DummyArkFrontend;
+use serde_json::json;
 use serde_json::Value;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -1211,5 +1213,207 @@ fn test_restore_pending_access() {
         .map(|var| var.load_state)
         .collect();
     assert_eq!(states.first(), Some(&Some(VariableLoadState::Loading)));
+    drain(&frontend);
+}
+
+#[test]
+fn test_restore_options() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly(
+        r#"
+options(
+    suspend_plain = 1,
+    suspend_fn = function(x) x + 1,
+    suspend_ptr = list(f = identity, ptr = attr(file(tempfile()), "conn_id")),
+    plumber.docs.callback = NULL,
+    width = 123
+)
+"#,
+    );
+    suspend_session(&frontend, &dir);
+
+    // Ark's own options are unchanged since startup, so not saved
+    let state = dir.join("state.rds").to_string_lossy().replace('\\', "/");
+    reset_session(&frontend);
+    assert_eq!(
+        eval(
+            &frontend,
+            &format!("names(readRDS('{state}')$serialized_options)")
+        ),
+        "[1] \"suspend_fn\""
+    );
+
+    // As in a new process
+    frontend.execute_request_invisibly(
+        "options(suspend_plain = NULL, suspend_fn = NULL, suspend_ptr = NULL, plumber.docs.callback = identity, width = 80)",
+    );
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert!(reply.warnings.is_empty());
+
+    assert_eq!(eval(&frontend, "getOption('suspend_plain')"), "[1] 1");
+    assert_eq!(eval(&frontend, "getOption('suspend_fn')(1)"), "[1] 2");
+    assert_eq!(
+        eval(&frontend, "is.null(getOption('suspend_ptr'))"),
+        "[1] TRUE"
+    );
+    assert_eq!(
+        eval(&frontend, "is.null(getOption('plumber.docs.callback'))"),
+        "[1] TRUE"
+    );
+    assert_eq!(eval(&frontend, "getOption('width')"), "[1] 80");
+    drain(&frontend);
+}
+
+#[test]
+fn test_restore_namespaces() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly("invisible(loadNamespace('R6')); x <- 1");
+    suspend_session(&frontend, &dir);
+
+    reset_session(&frontend);
+    frontend.execute_request_invisibly("unloadNamespace('R6')");
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert!(reply.warnings.is_empty());
+
+    // Loaded, not attached
+    assert_eq!(eval(&frontend, "isNamespaceLoaded('R6')"), "[1] TRUE");
+    assert_eq!(eval(&frontend, "'package:R6' %in% search()"), "[1] FALSE");
+    drain(&frontend);
+}
+
+#[test]
+fn test_restore_other_r_version() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly(
+        "library(R6); invisible(loadNamespace('tibble')); .libPaths(c(tempdir(), .libPaths())); x <- 1",
+    );
+    suspend_session(&frontend, &dir);
+
+    reset_session(&frontend);
+    frontend.execute_request_invisibly(
+        "detach('package:R6'); unloadNamespace('R6'); unloadNamespace('tibble'); .libPaths(.libPaths()[-1])",
+    );
+    let state = dir.join("state.rds").to_string_lossy().replace('\\', "/");
+    frontend.execute_request_invisibly(&format!(
+        "local({{ state <- readRDS('{state}'); state$r_version <- '3.0.0'; saveRDS(state, '{state}') }})"
+    ));
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert_eq!(reply.warnings.len(), 1);
+    assert!(
+        reply.warnings[0].starts_with("Session was suspended with R 3.0.0 and is restored with R ")
+    );
+
+    // Objects are restored, packages and library paths are not
+    assert_eq!(eval(&frontend, "x"), "[1] 1");
+    assert_eq!(eval(&frontend, "'package:R6' %in% search()"), "[1] FALSE");
+    assert_eq!(eval(&frontend, "isNamespaceLoaded('tibble')"), "[1] FALSE");
+    assert_eq!(eval(&frontend, "tempdir() %in% .libPaths()"), "[1] FALSE");
+    drain(&frontend);
+}
+
+/// The plot comms opened by running `code`
+fn plot_opens(messages: &[Message]) -> Vec<CommOpen> {
+    messages
+        .iter()
+        .filter_map(|msg| match msg {
+            Message::CommOpen(data) if data.content.target_name == "positron.plot" => {
+                Some(data.content.clone())
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn test_restore_plots() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+    frontend.open_ui_comm();
+
+    let mut comm_ids = vec![];
+    for code in ["plot(1:10)", "plot(1:20)"] {
+        let opens = plot_opens(&frontend.execute_request_collect(code));
+        assert_eq!(opens.len(), 1);
+        comm_ids.push(opens[0].comm_id.clone());
+    }
+    suspend_session(&frontend, &dir);
+    assert!(dir.join("plots.json").exists());
+
+    // As in a new process: no plot comms and no device. The UI comm sends
+    // messages along with each execution, so they are collected.
+    ark::suspend::testing_unsuspend();
+    drain(&frontend);
+    for comm_id in comm_ids {
+        frontend.send_shell(CommClose { comm_id });
+    }
+    drain(&frontend);
+    frontend.execute_request_collect("invisible(dev.off())");
+
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    let messages = collect_until(&frontend, |msg| matches!(msg, Message::RestoreComplete(_)));
+
+    // Reopened in order, without pre-renders
+    let opens = plot_opens(&messages);
+    assert_eq!(opens.len(), 2);
+    let kind = opens[0].data["kind"].as_str().unwrap();
+    assert_eq!(opens[0].data["name"], format!("{kind} 1"));
+    assert_eq!(opens[1].data["name"], format!("{kind} 2"));
+    assert!(opens[0].data.get("pre_render").is_none());
+
+    // A restored plot renders
+    let data = json!({
+        "method": "render",
+        "id": "render-rpc",
+        "params": {
+            "size": { "width": 400, "height": 300, "unit": "pixels" },
+            "pixel_ratio": 1.0,
+            "format": "png",
+        },
+    });
+    frontend.send_shell_comm_msg(opens[0].comm_id.clone(), data);
+    let messages = collect_until(&frontend, |msg| match msg {
+        Message::CommMsg(data) => data.content.comm_id == opens[0].comm_id,
+        _ => false,
+    });
+    let Some(Message::CommMsg(reply)) = messages.last() else {
+        unreachable!()
+    };
+    assert_eq!(reply.content.data["result"]["mime_type"], "image/png");
+    drain(&frontend);
+
+    // Drawing continues on the last plot, and a new plot is numbered after
+    // the restored ones
+    let messages = frontend.execute_request_collect("abline(h = 5)");
+    assert!(plot_opens(&messages).is_empty());
+    assert!(messages.iter().any(|msg| matches!(
+        msg,
+        Message::CommMsg(data)
+            if data.content.comm_id == opens[1].comm_id && data.content.data["method"] == "update"
+    )));
+
+    let messages = frontend.execute_request_collect("plot(1:5)");
+    let new = plot_opens(&messages);
+    assert_eq!(new.len(), 1);
+    drain(&frontend);
+    let metadata = json!({ "method": "get_metadata", "id": "metadata-rpc" });
+    frontend.send_shell_comm_msg(new[0].comm_id.clone(), metadata);
+    let messages = collect_until(&frontend, |msg| match msg {
+        Message::CommMsg(data) => data.content.comm_id == new[0].comm_id,
+        _ => false,
+    });
+    let Some(Message::CommMsg(reply)) = messages.last() else {
+        unreachable!()
+    };
+    assert_eq!(reply.content.data["result"]["name"], format!("{kind} 3"));
     drain(&frontend);
 }

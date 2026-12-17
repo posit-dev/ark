@@ -159,5 +159,4 @@ initialize <- function() {
     initialize_hooks()
     initialize_hooks_source()
     initialize_fork_guard()
-    initialize_suspend()
 }

@@ -604,9 +604,11 @@ impl Console {
         }
 
         // Apply Positron's default options after profiles so that user-defined
-        // options take precedence over our defaults
+        // options take precedence over our defaults. Then snapshot the session
+        // state, so a suspend saves only what changed since startup.
         if let Some(ref ns) = console.positron_ns {
             modules::initialize_options(ns.sexp).log_err();
+            modules::initialize_suspend(ns.sexp).log_err();
         }
 
         // Start the REPL. Does not return!

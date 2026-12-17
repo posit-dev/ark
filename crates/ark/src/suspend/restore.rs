@@ -50,6 +50,7 @@ use crate::suspend::manifest;
 use crate::suspend::manifest::Manifest;
 use crate::suspend::manifest::SavedVariable;
 use crate::suspend::manifest::VariablesFile;
+use crate::suspend::plots;
 use crate::suspend::stream;
 use crate::suspend::ARK_VERSION;
 use crate::variables::pending;
@@ -388,6 +389,7 @@ fn prepare_r(
     }
 
     Console::get_mut().set_execution_count(manifest.execution_count);
+    plots::restore(&dir, &manifest.r_version).log_err();
 
     load_eagerly();
     EVENTS.environment_changed.emit(());

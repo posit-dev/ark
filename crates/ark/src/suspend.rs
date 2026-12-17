@@ -11,6 +11,7 @@
 //! running R; the work runs in idle tasks on the R thread.
 
 mod manifest;
+mod plots;
 mod restore;
 mod save;
 mod stream;

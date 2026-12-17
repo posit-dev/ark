@@ -60,6 +60,7 @@ use crate::suspend::manifest::Manifest;
 use crate::suspend::manifest::ManifestObject;
 use crate::suspend::manifest::SavedVariable;
 use crate::suspend::manifest::VariablesFile;
+use crate::suspend::plots;
 use crate::suspend::restore;
 use crate::suspend::stream;
 use crate::suspend::stream::BYTES_WRITTEN;
@@ -452,6 +453,7 @@ impl SaveTask {
         }
 
         self.check_step(cancel)?;
+        plots::save(&self.dir, self.max_bytes).log_err();
         self.write_variables(&saved.objects)?;
         self.write_manifest(&saved, compress)?;
         sync_dir(&self.dir).log_err();

@@ -32,11 +32,17 @@
 
 suspend_env <- new.env(parent = emptyenv())
 
+# Called once startup is complete: profiles have run and Ark has set its
+# options. A suspend saves what changed since.
 initialize_suspend <- function() {
     suspend_env$startup_envvars <- Sys.getenv()
     suspend_env$startup_options <- options()
     suspend_env$startup_search <- search()
+    suspend_env$startup_namespaces <- loadedNamespaces()
 }
+
+# Options the frontend sets in each session
+suspend_frontend_options <- c("width")
 
 suspend_address <- function(x) {
     .ps.Call("ps_suspend_address", x)
@@ -554,26 +560,55 @@ suspend_process_state <- function() {
 
     opts <- options()
     startup_opts <- suspend_env$startup_options
-    opts <- opts[vapply(
+    changed_opts <- names(opts)[vapply(
         names(opts),
-        function(name) {
-            value <- opts[[name]]
-            suspend_is_plain(value) && !identical(value, startup_opts[[name]])
-        },
+        function(name) !identical(opts[[name]], startup_opts[[name]]),
         logical(1)
     )]
+    changed_opts <- setdiff(changed_opts, suspend_frontend_options)
+    plain <- vapply(opts[changed_opts], suspend_is_plain, logical(1))
+
+    attached <- setdiff(search(), suspend_env$startup_search)
+    namespaces <- setdiff(
+        loadedNamespaces(),
+        c(suspend_env$startup_namespaces, sub("^package:", "", attached))
+    )
 
     list(
         r_version = as.character(getRversion()),
         wd = getwd(),
         envvars = as.list(envvars[changed]),
         removed_envvars = removed,
-        options = opts,
+        options = opts[changed_opts[plain]],
+        serialized_options = suspend_serialize_options(
+            opts[changed_opts[!plain]]
+        ),
+        removed_options = setdiff(names(startup_opts), names(opts)),
         lib_paths = .libPaths(),
-        attached = setdiff(search(), suspend_env$startup_search),
+        namespaces = vapply(
+            namespaces,
+            function(ns) dirname(getNamespaceInfo(ns, "path")),
+            character(1)
+        ),
+        attached = attached,
         rng_kind = RNGkind(),
         seed = get0(".Random.seed", envir = globalenv(), inherits = FALSE)
     )
+}
+
+# Plots ------------------------------------------------------------------
+
+suspend_save_plot <- function(id, path) {
+    suspend_write_plain(path, get_recording(id))
+}
+
+suspend_restore_plot <- function(id, path) {
+    recording <- .ps.Call("ps_suspend_read", path, NULL, NULL, FALSE)
+    # Serialization cleared the recording's native symbols. Without a process
+    # ID, `replayPlot()` looks them up again, also in the process that saved
+    # it.
+    attr(recording, "pid") <- NULL
+    add_recording(id, recording)
 }
 
 suspend_is_plain <- function(x) {
@@ -581,6 +616,46 @@ suspend_is_plain <- function(x) {
         return(all(vapply(x, suspend_is_plain, logical(1))))
     }
     is.null(x) || is.atomic(x)
+}
+
+# Serializes each option on its own, so one that can't be read back doesn't
+# stop the others. Options that hold external pointers or weak references,
+# or Ark's own environments, are dropped: they would not work in a new
+# process.
+suspend_serialize_options <- function(opts) {
+    ark_envs <- list(
+        environment(suspend_serialize_options),
+        rstudio_ns(),
+        as.environment("tools:positron"),
+        as.environment("tools:rstudio")
+    )
+    out <- list()
+    for (name in names(opts)) {
+        ok <- TRUE
+        hook <- function(x) {
+            if (is.environment(x)) {
+                for (env in ark_envs) {
+                    if (identical(x, env)) {
+                        ok <<- FALSE
+                    }
+                }
+            } else {
+                info <- .ps.Call("ps_suspend_extptr_info", x)
+                if (is.null(info) || !info[[1]]) {
+                    ok <<- FALSE
+                }
+            }
+            NULL
+        }
+        bytes <- tryCatch(
+            serialize(opts[[name]], NULL, refhook = hook),
+            error = function(err) NULL
+        )
+        if (ok && !is.null(bytes)) {
+            out[[name]] <- bytes
+        }
+    }
+    out
 }
 
 # Restoring ---------------------------------------------------------------
@@ -697,6 +772,20 @@ suspend_bind_failed <- function(name, key) {
 suspend_restore_process <- function(state, st, attached) {
     warnings <- character()
 
+    # Packages built for another R minor version can crash the process, so
+    # the library paths and packages are not restored
+    compatible <- suspend_same_minor(state$r_version, getRversion())
+    if (!compatible) {
+        warnings <- c(
+            warnings,
+            sprintf(
+                "Session was suspended with R %s and is restored with R %s; packages and library paths were not restored",
+                state$r_version,
+                getRversion()
+            )
+        )
+    }
+
     if (!is.null(state$wd)) {
         tryCatch(setwd(state$wd), error = function(err) {
             warnings <<- c(
@@ -714,8 +803,57 @@ suspend_restore_process <- function(state, st, attached) {
     if (length(state$removed_envvars)) {
         Sys.unsetenv(state$removed_envvars)
     }
-    .libPaths(state$lib_paths)
+    if (compatible) {
+        .libPaths(state$lib_paths)
+    }
     options(state$options)
+    for (name in names(state$serialized_options)) {
+        value <- tryCatch(
+            unserialize(state$serialized_options[[name]]),
+            error = function(err) err
+        )
+        if (inherits(value, "error")) {
+            warnings <- c(
+                warnings,
+                sprintf(
+                    "Can't restore option `%s`: %s",
+                    name,
+                    conditionMessage(value)
+                )
+            )
+            next
+        }
+        options(stats::setNames(list(value), name))
+    }
+    if (length(state$removed_options)) {
+        options(stats::setNames(
+            vector("list", length(state$removed_options)),
+            state$removed_options
+        ))
+    }
+
+    if (compatible) {
+        for (ns in names(state$namespaces)) {
+            lib <- c(state$namespaces[[ns]], .libPaths())
+            ok <- suppressPackageStartupMessages(
+                tryCatch(
+                    loadNamespace(ns, lib.loc = lib),
+                    error = function(err) {
+                        NULL
+                    }
+                )
+            )
+            if (is.null(ok)) {
+                warnings <- c(
+                    warnings,
+                    sprintf(
+                        "Package '%s' could not be loaded; objects that need it may fail to load",
+                        ns
+                    )
+                )
+            }
+        }
+    }
 
     # Attach in reverse so the search path order matches. Saved
     # environments are attached empty, and filled once all are attached.
@@ -726,6 +864,9 @@ suspend_restore_process <- function(state, st, attached) {
                 attach(NULL, name = entry, warn.conflicts = FALSE)
                 st$reattached <- c(st$reattached, entry)
             }
+            next
+        }
+        if (!compatible) {
             next
         }
         pkg <- sub("^package:", "", entry)
@@ -753,18 +894,13 @@ suspend_restore_process <- function(state, st, attached) {
         assign(".Random.seed", state$seed, envir = globalenv())
     }
 
-    if (!identical(state$r_version, as.character(getRversion()))) {
-        warnings <- c(
-            warnings,
-            sprintf(
-                "Session was suspended with R %s and is restored with R %s",
-                state$r_version,
-                getRversion()
-            )
-        )
-    }
-
     warnings
+}
+
+suspend_same_minor <- function(saved, current) {
+    saved <- unclass(package_version(saved))[[1]]
+    current <- unclass(package_version(current))[[1]]
+    identical(saved[1:2], current[1:2])
 }
 
 # Fills the environments `suspend_restore_process()` attached. One that
