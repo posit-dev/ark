@@ -153,6 +153,9 @@ fn completions_from_extractor_object(text: &str, fun: &str) -> anyhow::Result<Ve
     if let Some(names) = pending::pending_child_names(text, env.sexp) {
         return Ok(completions_from_names(names, text));
     }
+    if pending::references_pending(text, env.sexp) {
+        return Ok(vec![]);
+    }
 
     let options = RParseEvalOptions {
         forbid_function_calls: true,

@@ -65,7 +65,6 @@ suspend_save_begin <- function(dir, compress) {
     st$n_envs <- 0L
     st$env_done <- 0L
     st$env_index <- list()
-    st$env_alias_count <- list()
 
     st$search <- new.env(hash = TRUE, parent = emptyenv())
     for (i in seq_along(search())[-1]) {
@@ -222,11 +221,6 @@ suspend_share <- function(st, x) {
     .ps.Call("ps_suspend_share", x, st$values, st$sentinels, 65536L)
 }
 
-suspend_count_alias <- function(st, key) {
-    count <- st$env_alias_count[[key]]
-    st$env_alias_count[[key]] <- if (is.null(count)) 1L else count + 1L
-}
-
 # Excludes object `i`, which could not be written
 suspend_save_failed <- function(st, i, message) {
     key <- st$keys[[i]]
@@ -260,25 +254,39 @@ suspend_save_envs <- function(st, n) {
 }
 
 # The contents of `env`, not `env` itself, which the hook would turn into a
-# reference to itself. Promises stay unforced. Large values that are also
-# global objects (a data frame captured by a model's formula environment) are
-# stored as a reference to that object.
+# reference to itself. Promises stay unforced, except the pending ones of an
+# earlier restore, whose keys are not those of this save. A pending one that
+# fails to load is dropped. Large values that are also global objects (a data
+# frame captured by a model's formula environment) are stored as a reference
+# to that object.
 suspend_env_contents <- function(st, env) {
     vars <- ls(env, all.names = TRUE, sorted = FALSE)
     is_active <- vapply(vars, bindingIsActive, logical(1), env = env)
-    bindings <- .Internal(getVarsFromFrame(vars[!is_active], env, FALSE))
+    bindings <- .ps.Call(
+        "ps_suspend_forced_values",
+        .Internal(getVarsFromFrame(vars[!is_active], env, FALSE))
+    )
 
     aliases <- list()
     for (name in names(bindings)) {
-        value <- bindings[[name]]
-        if (typeof(value) == "promise") {
-            next
+        # Not bound to a variable first, which would force it
+        if (typeof(bindings[[name]]) == "promise") {
+            if (is.null(.ps.Call("ps_suspend_pending_key", env, name))) {
+                next
+            }
+            value <- tryCatch(get(name, envir = env), error = function(err) err)
+            if (inherits(value, "error")) {
+                bindings[[name]] <- NULL
+                next
+            }
+            bindings[name] <- list(value)
         }
+        value <- bindings[[name]]
         i <- st$by_addr[[suspend_address(value)]]
         if (!is.null(i) && obj_size(value) >= 65536) {
             key <- st$keys[[i]]
             aliases[[name]] <- key
-            suspend_count_alias(st, key)
+            suspend_add_edge(st, st$current, key)
         } else if (typeof(value) %in% c("list", "S4")) {
             bindings[[name]] <- suspend_share(st, value)
         }
@@ -306,7 +314,6 @@ suspend_save_hook <- function(st, x) {
     if (is.environment(x)) {
         key <- st$sentinel_keys[[suspend_address(x)]]
         if (!is.null(key)) {
-            suspend_count_alias(st, key)
             suspend_add_edge(st, st$current, key)
             return(paste0("obj:", key))
         }
@@ -416,18 +423,28 @@ suspend_save_finish <- function(st) {
 
     # Objects that loading an object loads too
     n <- st$n_edges
-    edges <- split(st$edge_to[seq_len(n)], st$edge_from[seq_len(n)])
+    from <- st$edge_from[seq_len(n)]
+    to <- st$edge_to[seq_len(n)]
+    edges <- split(to, from)
+
+    # References to objects from what is restored: the kept objects and the
+    # environments they and the attached environments reach. Each one is
+    # forced once.
+    reachable <- suspend_reachable(
+        c(st$keys[keep], unlist(st$attached)),
+        edges
+    )
+    env_refs <- table(to[startsWith(to, "o") & from %in% reachable])
 
     objects <- lapply(which(keep), function(i) {
         key <- st$keys[[i]]
-        env_refs <- st$env_alias_count[[key]]
         deps <- as.character(unique(edges[[key]]))
         list(
             key = key,
             names = st$names[[i]],
             bytes = st$bytes[[i]],
             active = st$active[[i]],
-            env_refs = if (is.null(env_refs)) 0L else env_refs,
+            env_refs = if (is.na(env_refs[key])) 0L else env_refs[[key]],
             deps = as.list(deps[startsWith(deps, "o")])
         )
     })
@@ -437,8 +454,7 @@ suspend_save_finish <- function(st) {
         compress = st$compress,
         objects = objects,
         env_index = st$env_index,
-        attached = st$attached,
-        env_alias_count = st$env_alias_count
+        attached = st$attached
     )
     suspend_write_plain(file.path(st$dir, "index.rds"), index)
     suspend_write_plain(file.path(st$dir, "state.rds"), suspend_process_state())
@@ -507,9 +523,13 @@ suspend_link <- function(from, to) {
     }
 }
 
-# Every object that reaches a pointer, directly or through environments
+# Every object that reaches a pointer or an object that could not be
+# written, directly or through environments
 suspend_flagged_objects <- function(st) {
     flagged <- as.list(st$flags)
+    for (key in names(st$errors)) {
+        flagged[[key]] <- "unsaved"
+    }
     if (!length(flagged)) {
         return(flagged)
     }
@@ -533,6 +553,22 @@ suspend_flagged_objects <- function(st) {
     flagged[startsWith(names(flagged), "o")]
 }
 
+# The keys reached from `roots` along `edges`
+suspend_reachable <- function(roots, edges) {
+    seen <- new.env(hash = TRUE, parent = emptyenv())
+    queue <- roots
+    while (length(queue)) {
+        node <- queue[[1]]
+        queue <- queue[-1]
+        if (exists(node, envir = seen, inherits = FALSE)) {
+            next
+        }
+        assign(node, TRUE, envir = seen)
+        queue <- c(queue, edges[[node]])
+    }
+    ls(seen, all.names = TRUE)
+}
+
 suspend_skip_reason <- function(x, types) {
     if (inherits(x, "connection")) {
         return("Connections cannot be saved")
@@ -540,10 +576,13 @@ suspend_skip_reason <- function(x, types) {
     if (inherits(x, "DBIConnection")) {
         return("Database connections cannot be saved")
     }
-    if (identical(types, "weakref")) {
+    if ("externalptr" %in% types) {
+        return("Contains an external pointer, which cannot be saved")
+    }
+    if ("weakref" %in% types) {
         return("Contains a weak reference, which cannot be saved")
     }
-    "Contains an external pointer, which cannot be saved"
+    "Refers to an object that could not be saved"
 }
 
 suspend_write_plain <- function(path, value) {
@@ -712,8 +751,7 @@ suspend_prepare <- function(dir) {
             next
         }
 
-        aliases <- index$env_alias_count[[key]]
-        assign(key, if (is.null(aliases)) 0L else aliases, envir = st$counts)
+        assign(key, object$env_refs, envir = st$counts)
 
         if (!is.null(object$error)) {
             assign(key, object$error, envir = st$failed)

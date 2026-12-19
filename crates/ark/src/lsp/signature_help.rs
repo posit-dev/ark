@@ -170,7 +170,7 @@ pub(crate) fn r_signature_help(context: &DocumentContext) -> anyhow::Result<Opti
     let code = callee.node_to_string(context.contents)?;
 
     // Evaluating a pending binding would load it
-    if pending::is_pending_symbol(&code, R_ENVS.global) {
+    if pending::references_pending(&code, R_ENVS.global) {
         return Ok(None);
     }
 

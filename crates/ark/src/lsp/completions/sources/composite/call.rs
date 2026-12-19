@@ -128,7 +128,7 @@ fn get_first_argument(context: &DocumentContext, node: &Node) -> anyhow::Result<
     let env = console::selected_env();
 
     // Evaluating a pending binding would load it
-    if pending::is_pending_symbol(text, env.sexp) {
+    if pending::references_pending(text, env.sexp) {
         return Ok(None);
     }
 
@@ -200,7 +200,7 @@ fn completions_from_session_arguments(
     let env = console::selected_env();
 
     // Evaluating a pending binding would load it
-    if pending::is_pending_symbol(callable, env.sexp) {
+    if pending::references_pending(callable, env.sexp) {
         return Ok(Some(completions));
     }
 

@@ -1111,6 +1111,147 @@ fn test_restore_memo_released() {
     );
 }
 
+/// A second suspend saves the environment references of the first restore
+/// with the keys of the second
+#[test]
+fn test_suspend_after_restore_aliases() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+    let dir2 = tempdir();
+
+    frontend.execute_request_invisibly(
+        "big <- runif(3e6); f <- local({ d <- big; function() length(d) })",
+    );
+    suspend_session(&frontend, &dir);
+    reset_session(&frontend);
+
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+
+    // Sorts first, so the keys of `big` and `f` change
+    drain(&frontend);
+    frontend.execute_request_invisibly("a <- 1:10");
+    suspend_session(&frontend, &dir2);
+    reset_session(&frontend);
+
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir2), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert_eq!(eval(&frontend, "f()"), "[1] 3000000");
+    assert_eq!(
+        eval(
+            &frontend,
+            "data.table::address(environment(f)$d) == data.table::address(big)"
+        ),
+        "[1] TRUE"
+    );
+}
+
+/// Unforced promises in saved environments stay unforced
+#[test]
+fn test_suspend_keeps_promises() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly(
+        "g <- (function(x) function() x)(stop(\"boom\")); h <- (function(x) { x; function() x })(2)",
+    );
+    let complete = suspend_session(&frontend, &dir);
+    assert_eq!(complete.status, SuspendCompleteStatus::Ok);
+    assert_eq!(complete.object_count, 2);
+    reset_session(&frontend);
+
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert_eq!(
+        eval(&frontend, "tryCatch(g(), error = conditionMessage)"),
+        "[1] \"boom\""
+    );
+    assert_eq!(eval(&frontend, "h()"), "[1] 2");
+}
+
+/// An object that refers to an object that could not be written is skipped
+/// too
+#[test]
+fn test_suspend_refers_to_failed() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly("big <- runif(1e6); lst <- list(big); ok <- 1");
+
+    // Writing `big` fails: its file exists
+    std::fs::create_dir(dir.join("objects")).unwrap();
+    std::fs::write(dir.join("objects").join("o1.rds"), b"").unwrap();
+
+    let complete = suspend_session(&frontend, &dir);
+    assert_eq!(complete.status, SuspendCompleteStatus::Ok);
+    assert_eq!(complete.object_count, 1);
+    let skipped: Vec<(&str, &str)> = complete
+        .skipped
+        .iter()
+        .map(|skip| (skip.name.as_str(), skip.reason.as_str()))
+        .collect();
+    assert_eq!(
+        skipped[1],
+        ("lst", "Refers to an object that could not be saved")
+    );
+    assert_eq!(skipped[0].0, "big");
+    drain(&frontend);
+}
+
+/// References from skipped objects don't keep an object for environments
+#[test]
+fn test_suspend_skipped_refs() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend
+        .execute_request_invisibly("big <- runif(1e6); a <- list(big, file(tempfile(), \"w\"))");
+    let complete = suspend_session(&frontend, &dir);
+    assert_eq!(complete.skipped.len(), 1);
+    assert_eq!(complete.skipped[0].name, "a");
+
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    let objects = manifest["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), 1);
+    assert_eq!(objects[0]["names"][0], "big");
+    assert_eq!(objects[0]["env_refs"], 0);
+    drain(&frontend);
+}
+
+/// Removing failed objects from the variables pane discards them
+#[test]
+fn test_restore_pane_removes_failed() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+    let (prepare_id, _) = restore_failed(&frontend, &dir);
+
+    let pane = Pane::open(&frontend);
+    collect_until(&frontend, |msg| pane.event(msg).is_some());
+
+    let (_, messages) = pane.rpc_collect(&frontend, "delete", json!({ "names": ["bad1"] }));
+    assert_eq!(restore_states(&messages), vec![(
+        String::from("bad1"),
+        RestoreObjectState::Discarded
+    )]);
+
+    let (_, messages) = pane.rpc_collect(
+        &frontend,
+        "clear",
+        json!({ "include_hidden_objects": false }),
+    );
+    let complete = messages
+        .iter()
+        .find(|msg| matches!(msg, Message::RestoreComplete(_)))
+        .unwrap();
+    assert_eq!(parent_id(complete), prepare_id);
+    let Message::RestoreComplete(complete) = complete else {
+        unreachable!()
+    };
+    assert_eq!(complete.content.status, RestoreCompleteStatus::Ok);
+    drain(&frontend);
+}
+
 #[test]
 fn test_restore_prepare_error() {
     let frontend = DummyArkFrontend::lock();
@@ -1179,9 +1320,10 @@ fn test_restore_pending_access() {
             String::from("c")
         ])
     );
-    assert!(r_task(|| pending::is_pending_symbol("`big`", unsafe {
-        libr::R_GlobalEnv
-    })));
+    let global = || unsafe { libr::R_GlobalEnv };
+    assert!(r_task(|| pending::references_pending("`big`", global())));
+    assert!(r_task(|| pending::references_pending("big$a", global())));
+    assert!(r_task(|| pending::references_pending("x[[big]]", global())));
 
     // Expanding past the first level shows the object loading, then loads it
     let children = pane.rpc(&frontend, "inspect", serde_json::json!({ "path": ["big"] }));
@@ -1203,9 +1345,7 @@ fn test_restore_pending_access() {
         }));
     }
     assert!(restore_states(&messages).contains(&(String::from("big"), RestoreObjectState::Loaded)));
-    assert!(!r_task(|| pending::is_pending_symbol("big", unsafe {
-        libr::R_GlobalEnv
-    })));
+    assert!(!r_task(|| pending::references_pending("big$a", global())));
 
     let states: Vec<_> = messages
         .iter()

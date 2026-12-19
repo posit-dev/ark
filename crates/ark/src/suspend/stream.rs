@@ -29,6 +29,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use anyhow::anyhow;
+use harp::utils::r_is_unbound;
 use harp::utils::r_typeof;
 use harp::RObject;
 use libr::*;
@@ -362,6 +363,20 @@ unsafe extern "C-unwind" fn ps_suspend_extptr_info(x: SEXP) -> anyhow::Result<SE
         SET_VECTOR_ELT(list.sexp, i as R_xlen_t, ptr);
     }
     SET_VECTOR_ELT(out.sexp, 1, list.sexp);
+    Ok(out.sexp)
+}
+
+/// `bindings` with each forced promise replaced by its value. Unforced
+/// promises stay as they are.
+#[harp::register]
+unsafe extern "C-unwind" fn ps_suspend_forced_values(bindings: SEXP) -> anyhow::Result<SEXP> {
+    let out = RObject::from(Rf_shallow_duplicate(bindings));
+    for i in 0..Rf_xlength(out.sexp) {
+        let x = VECTOR_ELT(out.sexp, i);
+        if r_typeof(x) == PROMSXP && !r_is_unbound(PRVALUE(x)) {
+            SET_VECTOR_ELT(out.sexp, i, PRVALUE(x));
+        }
+    }
     Ok(out.sexp)
 }
 

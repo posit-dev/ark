@@ -116,10 +116,35 @@ pub fn pending_children(x: SEXP) -> Option<Vec<Variable>> {
     RECORDS.lock().unwrap().get(&key)?.children.clone()
 }
 
-/// Whether `text` is a symbol bound to a pending binding in `env` or the
+/// Whether the code `text` refers to a pending binding in `env` or the
 /// global environment. Evaluating it would load the object.
-pub fn is_pending_symbol(text: &str, env: SEXP) -> bool {
-    pending_symbol_key(text, env).is_some()
+pub fn references_pending(text: &str, env: SEXP) -> bool {
+    let Ok(exprs) = harp::parse_exprs(text) else {
+        return false;
+    };
+    let envs = [env, unsafe { R_GlobalEnv }];
+    (0..exprs.length()).any(|i| expr_references_pending(harp::list_get(exprs.sexp, i), &envs))
+}
+
+fn expr_references_pending(x: SEXP, envs: &[SEXP]) -> bool {
+    unsafe {
+        match r_typeof(x) {
+            SYMSXP => {
+                x != R_MissingArg && envs.iter().any(|env| symbol_pending_key(*env, x).is_some())
+            },
+            LANGSXP => {
+                let mut node = x;
+                while node != R_NilValue {
+                    if expr_references_pending(CAR(node), envs) {
+                        return true;
+                    }
+                    node = CDR(node);
+                }
+                false
+            },
+            _ => false,
+        }
+    }
 }
 
 /// The saved first-level child names of the pending binding `text`, for
@@ -160,8 +185,11 @@ fn pending_symbol_key(text: &str, env: SEXP) -> Option<String> {
 /// The key of the pending or failed promise bound to `name` in the frame of
 /// `env`. Active bindings are not called.
 pub fn binding_pending_key(env: SEXP, name: &str) -> Option<String> {
+    symbol_pending_key(env, harp::r_symbol!(name))
+}
+
+fn symbol_pending_key(env: SEXP, symbol: SEXP) -> Option<String> {
     unsafe {
-        let symbol = harp::r_symbol!(name);
         if R_existsVarInFrame(env, symbol) == 0 || R_BindingIsActive(symbol, env) != 0 {
             return None;
         }

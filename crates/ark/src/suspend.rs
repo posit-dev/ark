@@ -20,7 +20,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 pub(crate) use restore::handle_restore_request;
-pub(crate) use restore::on_did_execute;
+pub(crate) use restore::on_bindings_changed;
 pub(crate) use restore::on_interrupt;
 pub(crate) use save::handle_suspend_request;
 

@@ -61,6 +61,7 @@ use crate::object_explorer::r_object_explorer::RObjectExplorer;
 use crate::object_explorer::r_object_explorer::OBJECT_EXPLORER_COMM_NAME;
 use crate::r_task;
 use crate::r_task::RTask;
+use crate::suspend;
 use crate::thread::RThreadSafe;
 use crate::variables::pending;
 use crate::variables::variable::is_explorable;
@@ -94,8 +95,9 @@ pub struct RVariables {
     /// Shared with the sender of loading updates, which runs on the R thread
     version: Arc<AtomicU64>,
 
-    /// Whether `env` is the global environment, where pending objects live
-    is_global: bool,
+    /// Whether `env` is the global environment, where pending objects live.
+    /// Shared with the sender of loading updates.
+    is_global: Arc<AtomicBool>,
 
     /// Whether the initial `Refresh` event, which is required for frontend
     /// initialization, has been sent. Set by the first `update()` call.
@@ -120,7 +122,7 @@ impl RVariables {
         // To be able to `Send` the `env` to the thread, it needs to be made
         // thread safe. To create `current_bindings`, we need to be on the main
         // R thread.
-        let is_global = env.sexp == unsafe { R_GlobalEnv };
+        let is_global = Arc::new(AtomicBool::new(env.sexp == unsafe { R_GlobalEnv }));
         let env = RThreadSafe::new(env);
         let current_bindings = RThreadSafe::new(vec![]);
 
@@ -164,12 +166,16 @@ impl RVariables {
         // interrupted load, are shown as such right away.
         // This runs on the R thread, which is busy loading them, so this
         // thread, possibly waiting on R, isn't involved.
-        let loading_id = self.is_global.then(|| {
+        let loading_id = {
             let outgoing_tx = self.comm.outgoing_tx.clone();
             let version = Arc::clone(&self.version);
             let refreshed = Arc::clone(&self.refreshed);
+            let is_global = Arc::clone(&self.is_global);
             EVENTS.pending_variables.listen(move |assigned| {
-                if assigned.is_empty() || !refreshed.load(Ordering::Acquire) {
+                if assigned.is_empty() ||
+                    !refreshed.load(Ordering::Acquire) ||
+                    !is_global.load(Ordering::Acquire)
+                {
                     return;
                 }
                 let event = VariablesFrontendEvent::Update(UpdateParams {
@@ -180,7 +186,7 @@ impl RVariables {
                 });
                 send_event(&outgoing_tx, event);
             })
-        });
+        };
 
         // Flag initially set to false, but set to true if the user closes the
         // channel (i.e. the frontend is closed)
@@ -231,9 +237,7 @@ impl RVariables {
         }
 
         EVENTS.environment_changed.remove(listen_id);
-        if let Some(id) = loading_id {
-            EVENTS.pending_variables.remove(id);
-        }
+        EVENTS.pending_variables.remove(loading_id);
 
         if !user_initiated_close {
             // Send a close message to the frontend if the frontend didn't
@@ -364,6 +368,7 @@ impl RVariables {
                 .param("envir", *env)
                 .call()?;
 
+            suspend::on_bindings_changed();
             Ok(())
         })
     }
@@ -383,6 +388,7 @@ impl RVariables {
                 .call();
 
             result?;
+            suspend::on_bindings_changed();
             Ok(())
         })
     }
@@ -714,6 +720,8 @@ impl RVariables {
             return false;
         }
 
+        self.is_global
+            .store(env.sexp == unsafe { R_GlobalEnv }, Ordering::Release);
         self.env = RThreadSafe::new(env);
         true
     }

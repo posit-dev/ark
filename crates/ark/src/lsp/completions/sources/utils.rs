@@ -202,6 +202,9 @@ pub(super) fn completions_from_evaluated_object_names(
     if let Some(names) = pending::pending_child_names(name, env.sexp) {
         return Ok(Some(completions_from_names(names, name, quote_style)));
     }
+    if pending::references_pending(name, env.sexp) {
+        return Ok(None);
+    }
 
     let options = RParseEvalOptions {
         forbid_function_calls: true,

@@ -165,9 +165,10 @@ pub(crate) fn on_interrupt() {
     }
 }
 
-/// Runs on the R thread after each execution. Pending and failed objects
-/// the user reassigned or removed are discarded.
-pub(crate) fn on_did_execute() {
+/// Runs on the R thread after user code or the variables pane changed the
+/// global environment. Pending and failed objects the user reassigned or
+/// removed are discarded.
+pub(crate) fn on_bindings_changed() {
     let candidates: Vec<(String, Vec<String>, u32, ObjectState)> = {
         let guard = RESTORE.lock().unwrap();
         let Some(restore) = guard.as_ref() else {

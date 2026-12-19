@@ -89,7 +89,7 @@ fn eval_pipe_root(name: &str) -> Option<RObject> {
     let env = console::selected_env();
 
     // Evaluating a pending binding would load it
-    if pending::is_pending_symbol(name, env.sexp) {
+    if pending::references_pending(name, env.sexp) {
         return None;
     }
 

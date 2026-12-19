@@ -1557,7 +1557,7 @@ impl Console {
         // unblocks Shell (which sends Idle). This ensures side effects like
         // data explorer updates and closes arrive within the Busy/Idle
         // window of the execute request that caused them.
-        crate::suspend::on_did_execute();
+        crate::suspend::on_bindings_changed();
         EVENTS.environment_changed.emit(());
         self.comm_notify_environment_changed(&EnvironmentChanged::Execution {
             input_prompt: input_prompt.to_string(),
