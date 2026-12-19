@@ -66,6 +66,7 @@ use stdext::unwrap;
 
 use crate::methods::ArkGenerics;
 use crate::modules::ARK_ENVS;
+use crate::variables::pending;
 
 // Constants.
 const MAX_DISPLAY_VALUE_ENTRIES: usize = 1_000;
@@ -746,7 +747,12 @@ impl PositronVariable {
 
         match &binding.value {
             BindingValue::Active { .. } => Self::from_active_binding(display_name),
-            BindingValue::Promise { promise } => Self::from_promise(display_name, promise.sexp),
+            BindingValue::Promise { promise } => {
+                match pending::pending_variable(&display_name, promise.sexp) {
+                    Some(var) => Self { var },
+                    None => Self::from_promise(display_name, promise.sexp),
+                }
+            },
             BindingValue::Altrep { object, .. } | BindingValue::Standard { object, .. } => {
                 let mut variable = Self::from(display_name.clone(), display_name, object.sexp);
 
@@ -794,6 +800,7 @@ impl PositronVariable {
                 is_truncated,
                 has_viewer: has_viewer(x, has_children),
                 updated_time: Self::update_timestamp(),
+                load_state: None,
             },
         }
     }
@@ -844,6 +851,7 @@ impl PositronVariable {
                 is_truncated: false,
                 has_viewer: false,
                 updated_time: Self::update_timestamp(),
+                load_state: None,
             },
         }
     }
@@ -873,6 +881,7 @@ impl PositronVariable {
                 is_truncated: false,
                 has_viewer: false,
                 updated_time: Self::update_timestamp(),
+                load_state: None,
             },
         }
     }
@@ -1062,6 +1071,17 @@ impl PositronVariable {
         path: &[String],
         range: Range<usize>,
     ) -> anyhow::Result<(Vec<Variable>, usize)> {
+        // The first level of a pending binding is answered from its saved
+        // record, without loading it
+        if let [name] = path {
+            if r_typeof(object.sexp) == ENVSXP {
+                let x = unsafe { Rf_findVarInFrame(object.sexp, r_symbol!(name)) };
+                if let Some(children) = pending::pending_children(x) {
+                    return Ok(take_range(children, range));
+                }
+            }
+        }
+
         let node = Self::resolve_object_from_path(object, path)?;
 
         match node {
@@ -1192,6 +1212,11 @@ impl PositronVariable {
     ) -> harp::Result<EnvironmentVariableNode> {
         let symbol = r_symbol!(access_key);
         let mut x = unsafe { Rf_findVarInFrame(object.sexp, symbol) };
+
+        // Anything past the first level of a pending binding needs the value
+        if pending::pending_key(x).is_some() {
+            x = r_promise_force_with_rollback(x)?.sexp;
+        }
 
         if r_typeof(x) == PROMSXP {
             // if we are here, it means the promise is either evaluated
@@ -1445,6 +1470,7 @@ impl PositronVariable {
             is_truncated,
             has_viewer: false,
             updated_time: Self::update_timestamp(),
+            load_state: None,
         };
 
         let formatted = FormattedVector::new(matrix)?;
@@ -1540,6 +1566,7 @@ impl PositronVariable {
                 is_truncated,
                 has_viewer: false,
                 updated_time: Self::update_timestamp(),
+                load_state: None,
             };
 
         let formatted = FormattedVector::new(vector.clone())?;
@@ -1663,6 +1690,7 @@ impl PositronVariable {
                 is_truncated: false,
                 has_viewer: false,
                 updated_time: Self::update_timestamp(),
+                load_state: None,
             });
         }
 
@@ -1680,6 +1708,7 @@ impl PositronVariable {
                 is_truncated: false,
                 has_viewer: false,
                 updated_time: Self::update_timestamp(),
+                load_state: None,
             });
         }
 
@@ -1777,6 +1806,7 @@ impl PositronVariable {
             is_truncated,
             has_viewer: false,
             updated_time: Self::update_timestamp(),
+            load_state: None,
         }
     }
 

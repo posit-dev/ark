@@ -509,6 +509,7 @@ dependencies = [
  "winsafe",
  "xdg",
  "yaml-rust2",
+ "zstd",
 ]
 
 [[package]]

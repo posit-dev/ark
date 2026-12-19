@@ -300,6 +300,16 @@ impl DeviceState {
     ///
     /// Returns the notification to send, or `None` if the notification is
     /// deferred because the device is held.
+    /// A plot restored from a suspend is the current page, as shown and
+    /// replayed on the device
+    pub(crate) fn on_restored(&mut self, id: PlotId) {
+        self.page = Page {
+            id,
+            shown: true,
+            state: PageState::Synced,
+        };
+    }
+
     pub(crate) fn on_recorded(&mut self, id: &PlotId, recorded: bool) -> Option<Notification> {
         if self.is_held() {
             // A failed recording leaves an earlier recording of a deferred

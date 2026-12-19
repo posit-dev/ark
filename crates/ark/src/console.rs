@@ -130,6 +130,7 @@ pub(crate) use console_integration::FrontendCallOutcome;
 pub(crate) use console_repl::console_inputs;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use console_repl::console_scopes;
+pub(crate) use console_repl::prompt_state;
 pub(crate) use console_repl::r_busy;
 pub(crate) use console_repl::r_interrupt_events;
 pub(crate) use console_repl::r_read_console;
@@ -142,6 +143,7 @@ pub(crate) use console_repl::ConsoleNotification;
 pub(crate) use console_repl::ConsoleOutputCapture;
 pub(crate) use console_repl::KernelInfo;
 use console_repl::PendingInputs;
+pub(crate) use console_repl::PromptKind;
 use console_repl::ReadConsolePendingAction;
 pub use console_repl::SessionMode;
 

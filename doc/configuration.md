@@ -64,6 +64,16 @@ This option is only checked once per session, we recommend that you place it in 
 
 Positron setting: `positron.r.graphics.ragg`.
 
+## `ark.suspend.compress`
+
+A boolean, with a default value of `FALSE`.
+
+If `TRUE`, Ark compresses the objects it saves when the session is suspended, with zstd level 1. The files are about 40% smaller and the save takes 1.5 to 2 times as long.
+
+Ark reads this option each time the session is suspended.
+
+Positron setting: none. The suspend protocol has no field for compression, and the supervisor's cache size limit is the usual reason to want it. If the limit proves too tight, compression can become a supervisor setting passed in `suspend_request`.
+
 ## `ark.svglite`
 
 A boolean, with a default value of `TRUE`.

@@ -142,3 +142,37 @@ pub struct R_CallMethodDef {
 }
 
 pub type R_ExternalMethodDef = R_CallMethodDef;
+
+pub type R_pstream_format_t = std::ffi::c_uint;
+pub const R_pstream_binary_format: R_pstream_format_t = 2;
+
+pub type R_outpstream_t = *mut R_outpstream_st;
+pub type R_inpstream_t = *mut R_inpstream_st;
+
+pub type R_PersistHook = Option<unsafe extern "C-unwind" fn(SEXP, SEXP) -> SEXP>;
+
+#[repr(C)]
+pub struct R_outpstream_st {
+    pub data: *mut std::ffi::c_void,
+    pub type_: R_pstream_format_t,
+    pub version: std::ffi::c_int,
+    pub OutChar: Option<unsafe extern "C-unwind" fn(R_outpstream_t, std::ffi::c_int)>,
+    pub OutBytes:
+        Option<unsafe extern "C-unwind" fn(R_outpstream_t, *mut std::ffi::c_void, std::ffi::c_int)>,
+    pub OutPersistHookFunc: R_PersistHook,
+    pub OutPersistHookData: SEXP,
+}
+
+#[repr(C)]
+pub struct R_inpstream_st {
+    pub data: *mut std::ffi::c_void,
+    pub type_: R_pstream_format_t,
+    pub InChar: Option<unsafe extern "C-unwind" fn(R_inpstream_t) -> std::ffi::c_int>,
+    pub InBytes:
+        Option<unsafe extern "C-unwind" fn(R_inpstream_t, *mut std::ffi::c_void, std::ffi::c_int)>,
+    pub InPersistHookFunc: R_PersistHook,
+    pub InPersistHookData: SEXP,
+    pub native_encoding: [std::ffi::c_char; 64],
+    pub nat2nat_obj: *mut std::ffi::c_void,
+    pub nat2utf8_obj: *mut std::ffi::c_void,
+}

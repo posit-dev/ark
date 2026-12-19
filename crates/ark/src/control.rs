@@ -15,8 +15,13 @@ use amalthea::wire::debug_request::DebugRequest;
 use amalthea::wire::exception::Exception;
 use amalthea::wire::interrupt_reply::InterruptReply;
 use amalthea::wire::jupyter_message::Status;
+use amalthea::wire::originator::Originator;
 use amalthea::wire::shutdown_reply::ShutdownReply;
 use amalthea::wire::shutdown_request::ShutdownRequest;
+use amalthea::wire::suspend::RestoreReply;
+use amalthea::wire::suspend::RestoreRequest;
+use amalthea::wire::suspend::SuspendReply;
+use amalthea::wire::suspend::SuspendRequest;
 use crossbeam::channel::Sender;
 use stdext::result::ResultExt;
 
@@ -29,6 +34,7 @@ pub struct Control {
     r_request_tx: Sender<RRequest>,
     dap: Arc<Mutex<Dap>>,
     dap_handler: Option<DapJupyterHandler>,
+    iopub_tx: Sender<IOPubMessage>,
 }
 
 impl Control {
@@ -43,7 +49,7 @@ impl Control {
             Some(DapJupyterHandler::new(
                 dap.clone(),
                 r_request_tx.clone(),
-                iopub_tx,
+                iopub_tx.clone(),
             ))
         } else {
             None
@@ -53,6 +59,7 @@ impl Control {
             r_request_tx,
             dap,
             dap_handler,
+            iopub_tx,
         }
     }
 }
@@ -102,6 +109,7 @@ impl ControlHandler for Control {
             }
         }
         crate::sys::control::handle_interrupt_request();
+        crate::suspend::on_interrupt();
 
         Ok(InterruptReply { status: Status::Ok })
     }
@@ -118,5 +126,29 @@ impl ControlHandler for Control {
         };
         let response = handler.handle(&msg.content);
         Ok(DebugReply { content: response })
+    }
+
+    fn handle_suspend_request(
+        &self,
+        originator: Originator,
+        msg: &SuspendRequest,
+    ) -> Result<SuspendReply, Exception> {
+        Ok(crate::suspend::handle_suspend_request(
+            originator,
+            msg,
+            &self.iopub_tx,
+        ))
+    }
+
+    fn handle_restore_request(
+        &self,
+        originator: Originator,
+        msg: &RestoreRequest,
+    ) -> Result<RestoreReply, Exception> {
+        Ok(crate::suspend::handle_restore_request(
+            originator,
+            msg,
+            &self.iopub_tx,
+        ))
     }
 }

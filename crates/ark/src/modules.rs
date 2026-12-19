@@ -167,6 +167,11 @@ pub fn initialize_options(ns: libr::SEXP) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn initialize_suspend(ns: libr::SEXP) -> anyhow::Result<()> {
+    RFunction::from("initialize_suspend").call_in(ns)?;
+    Ok(())
+}
+
 #[cfg(debug_assertions)]
 mod debug {
     use std::collections::HashMap;

@@ -5,6 +5,11 @@
 //
 //
 
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
 use amalthea::comm::comm_channel::CommMsg;
 use amalthea::comm::variables_comm::ClipboardFormatFormat;
 use amalthea::comm::variables_comm::FormattedVariable;
@@ -14,9 +19,11 @@ use amalthea::comm::variables_comm::RefreshParams;
 use amalthea::comm::variables_comm::UpdateParams;
 use amalthea::comm::variables_comm::Variable;
 use amalthea::comm::variables_comm::VariableList;
+use amalthea::comm::variables_comm::VariableLoadState;
 use amalthea::comm::variables_comm::VariablesBackendReply;
 use amalthea::comm::variables_comm::VariablesBackendRequest;
 use amalthea::comm::variables_comm::VariablesFrontendEvent;
+use amalthea::socket::comm::CommOutgoingTx;
 use amalthea::socket::comm::CommSocket;
 use anyhow::anyhow;
 use crossbeam::channel::select;
@@ -54,7 +61,9 @@ use crate::object_explorer::r_object_explorer::RObjectExplorer;
 use crate::object_explorer::r_object_explorer::OBJECT_EXPLORER_COMM_NAME;
 use crate::r_task;
 use crate::r_task::RTask;
+use crate::suspend;
 use crate::thread::RThreadSafe;
+use crate::variables::pending;
 use crate::variables::variable::is_explorable;
 use crate::variables::variable::is_viewable_character;
 use crate::variables::variable::try_dispatch_view;
@@ -83,12 +92,16 @@ pub struct RVariables {
     /// should probably store the bindings in a list owned by the environment
     /// thread. Tracked in https://github.com/posit-dev/positron/issues/1812
     current_bindings: RThreadSafe<Vec<Binding>>,
-    version: u64,
+    /// Shared with the sender of loading updates, which runs on the R thread
+    version: Arc<AtomicU64>,
 
-    /// Whether we need to send an initial `Refresh` event to the frontend,
-    /// which is required for frontend initialization. Set on construction,
-    /// cleared after the first `update()` call.
-    needs_initial_refresh: bool,
+    /// Whether `env` is the global environment, where pending objects live.
+    /// Shared with the sender of loading updates.
+    is_global: Arc<AtomicBool>,
+
+    /// Whether the initial `Refresh` event, which is required for frontend
+    /// initialization, has been sent. Set by the first `update()` call.
+    refreshed: Arc<AtomicBool>,
 }
 
 impl RVariables {
@@ -109,6 +122,7 @@ impl RVariables {
         // To be able to `Send` the `env` to the thread, it needs to be made
         // thread safe. To create `current_bindings`, we need to be on the main
         // R thread.
+        let is_global = Arc::new(AtomicBool::new(env.sexp == unsafe { R_GlobalEnv }));
         let env = RThreadSafe::new(env);
         let current_bindings = RThreadSafe::new(vec![]);
 
@@ -120,8 +134,9 @@ impl RVariables {
                 comm,
                 env,
                 current_bindings,
-                version: 0,
-                needs_initial_refresh: true,
+                is_global,
+                version: Arc::new(AtomicU64::new(0)),
+                refreshed: Arc::new(AtomicBool::new(false)),
             };
             environment.execution_thread();
         });
@@ -146,6 +161,32 @@ impl RVariables {
                 prompt_signal_tx.send(()).log_err();
             }
         });
+
+        // Pending objects that start loading, or go back to pending after an
+        // interrupted load, are shown as such right away.
+        // This runs on the R thread, which is busy loading them, so this
+        // thread, possibly waiting on R, isn't involved.
+        let loading_id = {
+            let outgoing_tx = self.comm.outgoing_tx.clone();
+            let version = Arc::clone(&self.version);
+            let refreshed = Arc::clone(&self.refreshed);
+            let is_global = Arc::clone(&self.is_global);
+            EVENTS.pending_variables.listen(move |assigned| {
+                if assigned.is_empty() ||
+                    !refreshed.load(Ordering::Acquire) ||
+                    !is_global.load(Ordering::Acquire)
+                {
+                    return;
+                }
+                let event = VariablesFrontendEvent::Update(UpdateParams {
+                    assigned: assigned.clone(),
+                    removed: vec![],
+                    unevaluated: vec![],
+                    version: version.load(Ordering::Acquire) as i64,
+                });
+                send_event(&outgoing_tx, event);
+            })
+        };
 
         // Flag initially set to false, but set to true if the user closes the
         // channel (i.e. the frontend is closed)
@@ -196,6 +237,7 @@ impl RVariables {
         }
 
         EVENTS.environment_changed.remove(listen_id);
+        EVENTS.pending_variables.remove(loading_id);
 
         if !user_initiated_close {
             // Send a close message to the frontend if the frontend didn't
@@ -207,9 +249,11 @@ impl RVariables {
     fn update_bindings(&mut self, new_bindings: RThreadSafe<Vec<Binding>>) -> u64 {
         // Updating will `drop()` the old `current_bindings` on the main R thread
         self.current_bindings = new_bindings;
-        self.version += 1;
+        self.version.fetch_add(1, Ordering::AcqRel) + 1
+    }
 
-        self.version
+    fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
@@ -241,7 +285,7 @@ impl RVariables {
                 Ok(VariablesBackendReply::ListReply(VariableList {
                     variables: list,
                     length: count,
-                    version: Some(self.version as i64),
+                    version: Some(self.version() as i64),
                 }))
             },
             VariablesBackendRequest::Clear(params) => {
@@ -255,6 +299,9 @@ impl RVariables {
                 Ok(VariablesBackendReply::DeleteReply(params.names))
             },
             VariablesBackendRequest::Inspect(params) => {
+                if params.path.len() > 1 {
+                    self.send_loading(&params.path);
+                }
                 let children = self.inspect(&params.path)?;
                 let count = children.len() as i64;
                 Ok(VariablesBackendReply::InspectReply(InspectedVariable {
@@ -263,20 +310,45 @@ impl RVariables {
                 }))
             },
             VariablesBackendRequest::ClipboardFormat(params) => {
+                self.send_loading(&params.path);
                 let content = self.clipboard_format(&params.path, params.format.clone())?;
                 Ok(VariablesBackendReply::ClipboardFormatReply(
                     FormattedVariable { content },
                 ))
             },
             VariablesBackendRequest::View(params) => {
+                self.send_loading(&params.path);
                 let viewer_id = self.view(&params.path)?;
                 Ok(VariablesBackendReply::ViewReply(viewer_id))
             },
             VariablesBackendRequest::QueryTableSummary(params) => {
+                self.send_loading(&params.path);
                 let result = self.query_table_summary(&params.path, &params.query_types)?;
                 Ok(VariablesBackendReply::QueryTableSummaryReply(result))
             },
         }
+    }
+
+    /// Marks the variable at the root of `path` as loading if it is pending,
+    /// before a request that loads it blocks this thread.
+    fn send_loading(&mut self, path: &[String]) {
+        let Some(name) = path.first() else {
+            return;
+        };
+        let variable = r_task(|| {
+            let env = self.env.get().sexp;
+            let key = pending::binding_pending_key(env, name)?;
+            pending::state_variable(name, &key, VariableLoadState::Loading)
+        });
+        let Some(variable) = variable else {
+            return;
+        };
+        self.send_event(VariablesFrontendEvent::Update(UpdateParams {
+            assigned: vec![variable],
+            removed: vec![],
+            unevaluated: vec![],
+            version: self.version() as i64,
+        }));
     }
 
     /**
@@ -303,6 +375,7 @@ impl RVariables {
                 .param("envir", *env)
                 .call()?;
 
+            suspend::on_bindings_changed();
             Ok(())
         })
     }
@@ -322,6 +395,7 @@ impl RVariables {
                 .call();
 
             result?;
+            suspend::on_bindings_changed();
             Ok(())
         })
     }
@@ -513,16 +587,7 @@ impl RVariables {
     }
 
     fn send_event(&mut self, message: VariablesFrontendEvent) {
-        let data = serde_json::to_value(message);
-
-        match data {
-            Ok(data) => {
-                self.comm.outgoing_tx.send(CommMsg::Data(data)).log_err();
-            },
-            Err(err) => {
-                log::error!("Variables: Failed to serialize environment data: {err}");
-            },
-        }
+        send_event(&self.comm.outgoing_tx, message);
     }
 
     /// Determines whether or not we should be showing the special `.Last.value` object
@@ -543,8 +608,7 @@ impl RVariables {
     #[tracing::instrument(level = "trace", skip_all)]
     fn update(&mut self) {
         r_task(|| {
-            let needs_initial_refresh = self.needs_initial_refresh;
-            self.needs_initial_refresh = false;
+            let needs_initial_refresh = !self.refreshed.load(Ordering::Acquire);
 
             let env_changed = self.update_env();
 
@@ -563,8 +627,9 @@ impl RVariables {
                 self.send_event(VariablesFrontendEvent::Refresh(RefreshParams {
                     variables,
                     length,
-                    version: self.version as i64,
+                    version: self.version() as i64,
                 }));
+                self.refreshed.store(true, Ordering::Release);
 
                 return;
             }
@@ -641,7 +706,7 @@ impl RVariables {
                     assigned,
                     removed,
                     unevaluated: vec![],
-                    version: self.version as i64,
+                    version: self.version() as i64,
                 }));
             }
         });
@@ -662,6 +727,8 @@ impl RVariables {
             return false;
         }
 
+        self.is_global
+            .store(env.sexp == unsafe { R_GlobalEnv }, Ordering::Release);
         self.env = RThreadSafe::new(env);
         true
     }
@@ -681,5 +748,16 @@ impl RVariables {
         bindings.sort_by_key(|a| a.name);
 
         RThreadSafe::new(bindings)
+    }
+}
+
+fn send_event(outgoing_tx: &CommOutgoingTx, message: VariablesFrontendEvent) {
+    match serde_json::to_value(message) {
+        Ok(data) => {
+            outgoing_tx.send(CommMsg::Data(data)).log_err();
+        },
+        Err(err) => {
+            log::error!("Variables: Failed to serialize environment data: {err}");
+        },
     }
 }
