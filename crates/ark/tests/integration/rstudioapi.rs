@@ -1,6 +1,11 @@
 use amalthea::comm::base_comm::JsonRpcReply;
 use amalthea::comm::base_comm::JsonRpcResult;
+use amalthea::comm::ui_comm::EditorContext;
 use amalthea::comm::ui_comm::ExecuteCodeInNewSessionParams;
+use amalthea::comm::ui_comm::Position;
+use amalthea::comm::ui_comm::Range;
+use amalthea::comm::ui_comm::Selection;
+use amalthea::comm::ui_comm::TextDocument;
 use amalthea::comm::ui_comm::UiFrontendRequest;
 use amalthea::fixtures::dummy_frontend::ExecuteRequestOptions;
 use amalthea::wire::jupyter_message::Message;
@@ -68,6 +73,72 @@ fn test_get_mode() {
     frontend.recv_iopub_idle();
 
     assert_eq!(frontend.recv_shell_execute_reply(), input.execution_count)
+}
+
+#[test]
+fn test_insert_text_at_active_cursor() {
+    let frontend = DummyArkFrontend::lock();
+    if !has_rstudioapi(&frontend) {
+        report_skipped("test_insert_text_at_active_cursor");
+        return;
+    }
+
+    let comm_id = frontend.open_ui_comm();
+    let options = ExecuteRequestOptions {
+        allow_stdin: true,
+        ..Default::default()
+    };
+    frontend.send_execute_request("rstudioapi::insertText('hello')", options);
+    frontend.recv_iopub_busy();
+    frontend.recv_iopub_execute_input();
+
+    let request = assert_matches!(frontend.recv_stdin(), Message::CommRequest(msg) => msg.content);
+    assert_matches!(request, UiFrontendRequest::LastActiveEditorContext(_));
+    let cursor = Position {
+        line: 1,
+        character: 1,
+    };
+    let selection = Selection {
+        active: cursor.clone(),
+        start: cursor.clone(),
+        end: cursor.clone(),
+        text: String::new(),
+    };
+    let context = EditorContext {
+        document: TextDocument {
+            path: String::from("untitled:Untitled-1"),
+            eol: String::from("\n"),
+            is_closed: false,
+            is_dirty: true,
+            is_untitled: true,
+            language_id: String::from("r"),
+            line_count: 3,
+            version: 1,
+        },
+        contents: vec![String::from("123456"); 3],
+        selection: selection.clone(),
+        selections: vec![selection],
+        id: Some(String::from("untitled:Untitled-1")),
+    };
+    frontend.send_stdin(JsonRpcReply::Result(JsonRpcResult {
+        result: serde_json::to_value(context).unwrap(),
+    }));
+
+    let request = assert_matches!(frontend.recv_stdin(), Message::CommRequest(msg) => msg.content);
+    let params =
+        assert_matches!(request, UiFrontendRequest::ModifyEditorSelections(params) => params);
+    assert_eq!(params.selections, vec![Range {
+        start: cursor.clone(),
+        end: cursor
+    }]);
+    assert_eq!(params.values, vec![String::from("hello")]);
+    frontend.send_stdin(JsonRpcReply::Result(JsonRpcResult {
+        result: Value::Null,
+    }));
+
+    frontend.recv_ui_prompt_state(&comm_id);
+    frontend.recv_iopub_idle();
+    frontend.recv_shell_execute_reply();
 }
 
 fn set_var(key: &str, value: &str, frontend: &DummyArkFrontend) {
