@@ -157,6 +157,37 @@ fn test_help_comm() {
 }
 
 #[test]
+fn test_help_server_start_preserves_rng_state() {
+    let _r_help = TestRHelp::new();
+
+    r_task(|| {
+        harp::parse_eval_global(
+            r#"
+            start <- function() {
+                if (tools:::httpdPort() > 0L) {
+                    tools::startDynamicHelp(FALSE)
+                }
+                .ps.help.startOrReconnectToHelpServer()
+                stopifnot(tools:::httpdPort() > 0L)
+            }
+
+            set.seed(7)
+            runif(1)
+            seed <- .Random.seed
+            start()
+            stopifnot(identical(.Random.seed, seed))
+
+            # An unseeded session stays unseeded
+            rm(.Random.seed)
+            start()
+            stopifnot(!exists(".Random.seed"))
+            "#,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
 fn test_help_search_comm() {
     let r_help = TestRHelp::new();
 

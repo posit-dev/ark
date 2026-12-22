@@ -33,8 +33,20 @@ help <- function(topic, package = NULL) {
 #'
 #' If the help server is already started, the port already in use is returned
 #' (due to using `start = NA`).
+#'
+#' R picks candidate ports with `runif()`, so we preserve the user's RNG state.
 #' @export
 .ps.help.startOrReconnectToHelpServer <- function() {
+    global <- globalenv()
+    seed <- get0(".Random.seed", envir = global, inherits = FALSE)
+    defer(
+        if (is.null(seed)) {
+            suppressWarnings(rm(".Random.seed", envir = global))
+        } else {
+            assign(".Random.seed", seed, envir = global)
+        }
+    )
+
     suppressMessages(tools::startDynamicHelp(start = NA))
 }
 
