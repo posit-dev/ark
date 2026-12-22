@@ -35,6 +35,7 @@ use amalthea::wire::suspend::SuspendCompleteStatus;
 use amalthea::wire::suspend::SuspendReply;
 use amalthea::wire::suspend::SuspendRequest;
 use amalthea::wire::suspend::Unserializable;
+use ark::modules::ARK_ENVS;
 use ark::r_task::r_task;
 use ark::variables::pending;
 use ark_test::DummyArkFrontend;
@@ -1293,6 +1294,77 @@ fn test_suspend_refers_to_failed() {
     );
     assert_eq!(skipped[0].0, "big");
     drain(&frontend);
+}
+
+/// Only the objects and attached environments that reach an environment that
+/// could not be written are skipped
+#[test]
+fn test_suspend_failed_env() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly(
+        r#"
+f <- local({ bad <- 1; function() bad })
+lst <- list(f)
+g <- local({ y <- 1; function() y })
+x <- 42
+attach(list(h = f), name = "d1")
+attach(list(b = 2), name = "d2")
+"#,
+    );
+
+    // Writing an environment that contains `bad` fails
+    let eval_in_ns = |code: &str| {
+        let code = String::from(code);
+        r_task(move || {
+            harp::parse_eval0(&code, ARK_ENVS.positron_ns).unwrap();
+        })
+    };
+    eval_in_ns(
+        r#"local({
+    ns <- environment(suspend_env_contents)
+    original <- suspend_env_contents
+    unlockBinding("suspend_env_contents", ns)
+    ns$suspend_env_contents <- function(st, env) {
+        if (exists("bad", envir = env, inherits = FALSE)) stop("oh no")
+        original(st, env)
+    }
+})"#,
+    );
+    let complete = suspend_session(&frontend, &dir);
+    eval_in_ns(
+        r#"local({
+    ns <- environment(suspend_save_begin)
+    ns$suspend_env_contents <- environment(suspend_env_contents)$original
+    lockBinding("suspend_env_contents", ns)
+})"#,
+    );
+
+    assert_eq!(complete.error, None);
+    let skipped: Vec<(&str, &str)> = complete
+        .skipped
+        .iter()
+        .map(|skip| (skip.name.as_str(), skip.reason.as_str()))
+        .collect();
+    let reason = "Refers to an object that could not be saved";
+    assert_eq!(skipped, vec![
+        ("f", reason),
+        ("lst", reason),
+        ("d1", reason)
+    ]);
+
+    reset_session(&frontend);
+    frontend.execute_request_invisibly("detach(\"d1\"); detach(\"d2\")");
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert!(reply.warnings.is_empty());
+    assert_eq!(eval(&frontend, "c(x, g(), b)"), "[1] 42  1  2");
+    assert_eq!(
+        eval(&frontend, "c(exists(\"f\"), \"d1\" %in% search())"),
+        "[1] FALSE FALSE"
+    );
+    frontend.execute_request_invisibly("detach(\"d2\")");
 }
 
 /// References from skipped objects don't keep an object for environments

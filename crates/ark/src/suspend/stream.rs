@@ -237,6 +237,7 @@ fn unserialize(input: &mut dyn Read, hook: SEXP) -> anyhow::Result<RObject> {
 pub(crate) fn error_message(err: harp::Error) -> anyhow::Error {
     match err {
         harp::Error::TryCatchError(err) => anyhow!("{}", err.message),
+        harp::Error::TopLevelExecError { message, .. } => anyhow!("{}", message.trim()),
         err => anyhow!("{err}"),
     }
 }

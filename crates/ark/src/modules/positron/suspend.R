@@ -228,8 +228,9 @@ suspend_save_failed <- function(st, i, message) {
     st$errors[[key]] <- message
 }
 
-# Writes up to `n` queued environments to the bundle. Returns `TRUE` once
-# the queue is empty.
+# Writes up to `n` queued environments to the bundle. One that can't be
+# written excludes only the objects that reach it. Returns `TRUE` once the
+# queue is empty.
 suspend_save_envs <- function(st, n) {
     while (st$env_done < st$n_envs && n > 0L) {
         st$env_done <- st$env_done + 1L
@@ -239,18 +240,25 @@ suspend_save_envs <- function(st, n) {
         env <- st$env_queue[[key]]
         st$current <- key
 
-        contents <- suspend_env_contents(st, env)
-        # The parent of an attached environment is the search path
-        if (key %in% st$attached) {
-            contents["enclos"] <- list(NULL)
-        }
-        st$env_index[[key]] <- suspend_muffle_package_warnings(
-            .ps.Call("ps_suspend_write_record", contents, st$hook)
+        tryCatch(
+            st$env_index[[key]] <- suspend_write_env(st, key, env),
+            error = function(err) st$errors[[key]] <- conditionMessage(err)
         )
         rm(list = key, envir = st$env_queue)
     }
 
     st$env_done >= st$n_envs
+}
+
+suspend_write_env <- function(st, key, env) {
+    contents <- suspend_env_contents(st, env)
+    # The parent of an attached environment is the search path
+    if (key %in% st$attached) {
+        contents["enclos"] <- list(NULL)
+    }
+    suspend_muffle_package_warnings(
+        .ps.Call("ps_suspend_write_record", contents, st$hook)
+    )
 }
 
 # The contents of `env`, not `env` itself, which the hook would turn into a
@@ -392,7 +400,7 @@ suspend_muffle_package_warnings <- function(expr) {
 # Finds unserializable objects, removes their files, and writes the index
 # and process state. Returns the saved objects and the skipped ones.
 suspend_save_finish <- function(st) {
-    flagged <- suspend_flagged_objects(st)
+    flagged <- suspend_flagged(st)
 
     skipped <- list()
     keep <- rep(TRUE, length(st$keys))
@@ -415,6 +423,16 @@ suspend_save_finish <- function(st) {
                 name = name,
                 type = class(st$values[[i]])[[1]],
                 reason = reason
+            )
+        }
+    }
+    for (name in names(st$attached)) {
+        if ("unsaved" %in% flagged[[st$attached[[name]]]]) {
+            st$attached[[name]] <- NULL
+            skipped[[length(skipped) + 1L]] <- list(
+                name = name,
+                type = "environment",
+                reason = suspend_skip_reason(NULL, "unsaved")
             )
         }
     }
@@ -528,9 +546,9 @@ suspend_link <- function(from, to) {
     }
 }
 
-# Every object that reaches a pointer or an object that could not be
-# written, directly or through environments
-suspend_flagged_objects <- function(st) {
+# Every object and environment that reaches a pointer, or an object or
+# environment that could not be written, directly or through environments
+suspend_flagged <- function(st) {
     flagged <- as.list(st$flags)
     for (key in names(st$errors)) {
         flagged[[key]] <- "unsaved"
@@ -555,7 +573,7 @@ suspend_flagged_objects <- function(st) {
         }
     }
 
-    flagged[startsWith(names(flagged), "o")]
+    flagged
 }
 
 # The keys reached from `roots` along `edges`
