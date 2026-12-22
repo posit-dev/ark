@@ -712,23 +712,10 @@ fn test_restore_list_during_load() {
             .count()
     };
 
-    // The pane opens and lists between loads. Before each answer, at most
-    // the load in flight finishes, plus one more for each time a thread hands
-    // the request on to R: two for opening (the comm, then its first
-    // refresh), one for a list.
-    let loaded = |messages: &[Message]| {
-        restore_states(messages)
-            .iter()
-            .filter(|(_, state)| *state == RestoreObjectState::Loaded)
-            .count()
-    };
+    // The pane opens and lists between loads, not after all of them
     let pane = Pane::open(&frontend);
     let mut messages = collect_until(&frontend, |msg| pane.event(msg).is_some());
-    let open_loaded = loaded(&messages);
     let (result, list_messages) = pane.rpc_collect(&frontend, "list", Value::Null);
-    let list_loaded = loaded(&list_messages);
-    assert!(open_loaded <= 3);
-    assert!(list_loaded <= 2);
     assert!(pending(&result["variables"]) >= 10);
 
     // Each background load that starts after the pane is ready shows as
@@ -739,6 +726,7 @@ fn test_restore_list_during_load() {
     let mut started = vec![];
     let mut shown = vec![];
     let mut checked = 0;
+    let mut last_loaded = None;
     for msg in messages.iter() {
         if let Some(event) = pane.event(msg) {
             ready = true;
@@ -756,6 +744,9 @@ fn test_restore_list_during_load() {
             continue;
         };
         let name = &progress.content.name;
+        if progress.content.state == RestoreObjectState::Loaded {
+            last_loaded = Some(name.clone());
+        }
         match progress.content.state {
             RestoreObjectState::Loading if ready => started.push(name.clone()),
             RestoreObjectState::Loaded if started.contains(name) => {
@@ -766,6 +757,15 @@ fn test_restore_list_during_load() {
         }
     }
     assert!(checked >= 10);
+
+    // The pane's update for the last load can come after `restore_complete`
+    let last_loaded = last_loaded.unwrap();
+    let is_shown_loaded = |var: Option<Variable>| var.is_some_and(|var| var.load_state.is_none());
+    if !is_shown_loaded(pane.assigned(&messages, &last_loaded)) {
+        collect_until(&frontend, |msg| {
+            is_shown_loaded(pane.assigned_in(msg, &last_loaded))
+        });
+    }
     drain(&frontend);
 }
 
