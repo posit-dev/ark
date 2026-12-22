@@ -1239,6 +1239,33 @@ fn test_suspend_keeps_promises() {
     assert_eq!(eval(&frontend, "h()"), "[1] 2");
 }
 
+/// Arguments that were not supplied stay missing in saved environments
+#[test]
+fn test_suspend_missing_args() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly(
+        "f <- (function(x, ...) environment())(); g <- (function(x, ...) environment())(, 1, 2)",
+    );
+    let complete = suspend_session(&frontend, &dir);
+    assert_eq!(complete.error, None);
+    assert_eq!(complete.status, SuspendCompleteStatus::Ok);
+    assert_eq!(complete.object_count, 2);
+    reset_session(&frontend);
+
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert_eq!(
+        eval(&frontend, "evalq(c(missing(x), ...length()), f)"),
+        "[1] 1 0"
+    );
+    assert_eq!(
+        eval(&frontend, "evalq(c(missing(x), ...length()), g)"),
+        "[1] 1 2"
+    );
+}
+
 /// An object that refers to an object that could not be written is skipped
 /// too
 #[test]

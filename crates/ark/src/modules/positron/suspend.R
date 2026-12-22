@@ -269,8 +269,13 @@ suspend_env_contents <- function(st, env) {
 
     aliases <- list()
     for (name in names(bindings)) {
-        # Not bound to a variable first, which would force it
-        if (typeof(bindings[[name]]) == "promise") {
+        # Not bound to a variable first, which would force a promise, and fail
+        # for a missing argument, which is a symbol
+        type <- typeof(bindings[[name]])
+        if (type == "symbol") {
+            next
+        }
+        if (type == "promise") {
             if (is.null(.ps.Call("ps_suspend_pending_key", env, name))) {
                 next
             }
