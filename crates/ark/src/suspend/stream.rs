@@ -29,6 +29,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use anyhow::anyhow;
+use harp::r_symbol;
+use harp::utils::r_inherits;
 use harp::utils::r_is_unbound;
 use harp::utils::r_typeof;
 use harp::RObject;
@@ -383,8 +385,9 @@ unsafe extern "C-unwind" fn ps_suspend_forced_values(bindings: SEXP) -> anyhow::
 /// Replaces the large global objects found inside the lists and attributes
 /// of `x` by their sentinel environments, so `x` is written with references
 /// to them. `values` are the global objects and `sentinels` their sentinels,
-/// `NULL` for those that can't be referred to. `x` itself is not modified:
-/// lists on the way to a replacement are shallow copies.
+/// `NULL` for those that can't be referred to. Also drops the pointers readr
+/// attaches to its data frames. `x` itself is not modified: lists on the way
+/// to a change are shallow copies.
 #[harp::register]
 unsafe extern "C-unwind" fn ps_suspend_share(
     x: SEXP,
@@ -415,7 +418,7 @@ struct Share {
 }
 
 impl Share {
-    /// A copy of `x` with replacements, or `None` if nothing in it changed
+    /// A copy of `x` with the changes, or `None` if nothing in it changed
     unsafe fn walk(&mut self, x: SEXP, depth: usize) -> Option<RObject> {
         let kind = r_typeof(x);
         if depth > MAX_SHARE_DEPTH || (kind != VECSXP && kind != S4SXP) {
@@ -446,6 +449,14 @@ impl Share {
             }
             node = CDR(node);
             i += 1;
+        }
+
+        // readr's parsing problems, which live in memory outside of R.
+        // Without them, `readr::problems()` reports none.
+        let problems = r_symbol!("problems");
+        if r_inherits(x, "data.frame") && r_typeof(Rf_getAttrib(x, problems)) == EXTPTRSXP {
+            let copy = copy.get_or_insert_with(|| RObject::from(Rf_shallow_duplicate(x)));
+            Rf_setAttrib(copy.sexp, problems, R_NilValue);
         }
 
         copy

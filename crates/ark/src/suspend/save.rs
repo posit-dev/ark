@@ -119,7 +119,10 @@ fn check(unserializable: Unserializable) -> SuspendReply {
     // Report the size even when blocked, so the supervisor can check the space
     // for a suspend that skips the unserializable objects.
     let reply = if unserializable == Unserializable::Block && !survey.unserializable.is_empty() {
-        SuspendReply::blocked(vec![unserializable_blocker(survey.unserializable)])
+        SuspendReply::blocked(vec![unserializable_blocker(
+            "Some objects cannot be saved",
+            survey.unserializable,
+        )])
     } else {
         SuspendReply::ok()
     };
@@ -202,12 +205,26 @@ fn prompt_blockers() -> Vec<SuspendBlocker> {
     }]
 }
 
-fn unserializable_blocker(objects: Vec<String>) -> SuspendBlocker {
+fn unserializable_blocker(message: &str, objects: Vec<String>) -> SuspendBlocker {
     SuspendBlocker {
         kind: String::from("unserializable"),
-        message: String::from("Some objects cannot be saved"),
+        message: String::from(message),
         objects,
     }
+}
+
+/// One blocker for each reason objects were skipped
+fn skipped_blockers(skipped: &[SkippedObject]) -> Vec<SuspendBlocker> {
+    let mut blockers: Vec<SuspendBlocker> = vec![];
+    for skip in skipped {
+        match blockers.iter_mut().find(|b| b.message == skip.reason) {
+            Some(blocker) => blocker.objects.push(skip.name.clone()),
+            None => blockers.push(unserializable_blocker(&skip.reason, vec![skip
+                .name
+                .clone()])),
+        }
+    }
+    blockers
 }
 
 struct Survey {
@@ -407,6 +424,7 @@ impl SaveTask {
                 let message = format!("Could not be saved: {}", stream::error_message(err));
                 if self.unserializable == Unserializable::Block {
                     return Err(SaveError::Blocked(vec![unserializable_blocker(
+                        &message,
                         names.clone(),
                     )]));
                 }
@@ -448,8 +466,7 @@ impl SaveTask {
             .map_err(|err| anyhow!("Can't read saved objects: {err}"))?;
 
         if self.unserializable == Unserializable::Block && !saved.skipped.is_empty() {
-            let objects = saved.skipped.iter().map(|skip| skip.name.clone()).collect();
-            return Err(SaveError::Blocked(vec![unserializable_blocker(objects)]));
+            return Err(SaveError::Blocked(skipped_blockers(&saved.skipped)));
         }
 
         self.check_step(cancel)?;

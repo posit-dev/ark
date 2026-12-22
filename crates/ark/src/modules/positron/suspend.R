@@ -216,7 +216,7 @@ suspend_save_object <- function(st, i) {
 }
 
 # `x` with the large global objects inside its lists replaced by their
-# sentinels
+# sentinels, and without readr's pointers
 suspend_share <- function(st, x) {
     .ps.Call("ps_suspend_share", x, st$values, st$sentinels, 65536L)
 }

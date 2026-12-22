@@ -29,6 +29,7 @@ use amalthea::wire::suspend::RestoreObjectState;
 use amalthea::wire::suspend::RestoreReply;
 use amalthea::wire::suspend::RestoreRequest;
 use amalthea::wire::suspend::SuspendAction;
+use amalthea::wire::suspend::SuspendBlocker;
 use amalthea::wire::suspend::SuspendComplete;
 use amalthea::wire::suspend::SuspendCompleteStatus;
 use amalthea::wire::suspend::SuspendReply;
@@ -326,6 +327,75 @@ fn test_suspend_unserializable_block() {
     // Nothing is left behind and the session carries on
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     frontend.execute_request("ok + 1", |result| assert_eq!(result, "[1] 2"));
+}
+
+/// Objects that can't be saved for what they contain get past the check, and
+/// block the save with the reason
+#[test]
+fn test_suspend_unserializable_block_nested() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend
+        .execute_request_invisibly("a <- list(stats:::C_rnorm$address); b <- list(a, 1); ok <- 1");
+
+    let (_, reply) = suspend(&frontend, SuspendAction::Check, None, Unserializable::Block);
+    assert_eq!(reply.status, Status::Ok);
+
+    suspend(
+        &frontend,
+        SuspendAction::Start,
+        Some(&dir),
+        Unserializable::Block,
+    );
+    let messages = collect_until(&frontend, |msg| matches!(msg, Message::SuspendComplete(_)));
+    let Some(Message::SuspendComplete(complete)) = messages.last() else {
+        unreachable!()
+    };
+    assert_eq!(complete.content.blockers, vec![SuspendBlocker {
+        kind: String::from("unserializable"),
+        message: String::from("Contains an external pointer, which cannot be saved"),
+        objects: vec![String::from("a"), String::from("b")],
+    }]);
+    frontend.execute_request("ok + 1", |result| assert_eq!(result, "[1] 2"));
+}
+
+/// Data frames read by readr are saved without the pointer to their parsing
+/// problems, wherever they are
+#[test]
+fn test_suspend_readr_problems() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly(
+        r#"
+df <- structure(data.frame(a = 1:3), spec = "s", problems = stats:::C_rnorm$address)
+nested <- list(list(df))
+f <- local({ inner <- df; function() inner })
+"#,
+    );
+    let complete = suspend_session(&frontend, &dir);
+    assert_eq!(complete.status, SuspendCompleteStatus::Ok);
+    assert!(complete.skipped.is_empty());
+
+    // The live object keeps its pointer
+    ark::suspend::testing_unsuspend();
+    assert_eq!(
+        eval(&frontend, "typeof(attr(df, 'problems'))"),
+        "[1] \"externalptr\""
+    );
+
+    reset_session(&frontend);
+    restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    collect_until(&frontend, |msg| matches!(msg, Message::RestoreComplete(_)));
+    assert_eq!(
+        eval(
+            &frontend,
+            "want <- structure(data.frame(a = 1:3), spec = 's'); \
+             c(identical(df, want), identical(nested, list(list(want))), identical(f(), want))"
+        ),
+        "[1] TRUE TRUE TRUE"
+    );
 }
 
 #[test]
