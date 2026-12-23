@@ -473,6 +473,38 @@ close(closed_con)
     assert_eq!(eval(&frontend, "closed()"), "[1] \"ok\"");
 }
 
+/// Environments that only skipped objects reach are not written. Those a
+/// saved object reaches too are, also when that shows only later.
+#[test]
+fn test_suspend_skipped_envs() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly(
+        r#"
+env <- function(...) list2env(list(...))
+shared <- env(inner = env(value = "shared"))
+bad <- env(ptr = stats:::C_rnorm$address, big = env(x = rnorm(1e6)), shared = shared)
+good <- env(a = env(b = env(shared = shared)))
+rm(shared)
+"#,
+    );
+
+    let complete = suspend_session(&frontend, &dir);
+    assert_eq!(complete.skipped.len(), 1);
+    assert_eq!(complete.skipped[0].name, "bad");
+    let bytes = std::fs::metadata(dir.join("envs.rdb")).unwrap().len();
+    assert!(bytes < 1_000_000);
+
+    reset_session(&frontend);
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert_eq!(
+        eval(&frontend, "good$a$b$shared$inner$value"),
+        "[1] \"shared\""
+    );
+}
+
 /// S4 methods for generics of other packages dispatch after a restore
 #[test]
 fn test_restore_s4_methods() {

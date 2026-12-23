@@ -64,6 +64,10 @@ suspend_save_begin <- function(dir, compress) {
     st$env_queue <- new.env(hash = TRUE, parent = emptyenv())
     st$n_envs <- 0L
     st$env_done <- 0L
+    st$env_written <- 0L
+    st$env_deferred <- new.env(hash = TRUE, parent = emptyenv())
+    st$defer_at <- 0L
+    st$defer_flags <- 0L
     st$env_index <- list()
 
     st$search <- new.env(hash = TRUE, parent = emptyenv())
@@ -240,12 +244,20 @@ suspend_save_failed <- function(st, i, message) {
 # written excludes only the objects that reach it. Returns `TRUE` once the
 # queue is empty.
 suspend_save_envs <- function(st, n) {
-    while (st$env_done < st$n_envs && n > 0L) {
-        st$env_done <- st$env_done + 1L
-        n <- n - 1L
+    while (n > 0L) {
+        if (st$env_done >= st$n_envs && !suspend_requeue_envs(st)) {
+            return(TRUE)
+        }
+        suspend_defer_envs(st)
 
+        st$env_done <- st$env_done + 1L
         key <- paste0("e", st$env_done)
         env <- st$env_queue[[key]]
+        if (is.null(env)) {
+            next
+        }
+        n <- n - 1L
+        st$env_written <- st$env_written + 1L
         st$current <- key
 
         tryCatch(
@@ -255,7 +267,55 @@ suspend_save_envs <- function(st, n) {
         rm(list = key, envir = st$env_queue)
     }
 
-    st$env_done >= st$n_envs
+    FALSE
+}
+
+# Sets aside the queued environments that only objects to be skipped reach.
+# Runs when there are new flags, and the number of environments written has
+# doubled since the last time, to bound the cost of following all edges.
+suspend_defer_envs <- function(st) {
+    flags <- length(st$flags) + length(st$errors)
+    if (flags == st$defer_flags || st$env_written < st$defer_at) {
+        return()
+    }
+    st$defer_flags <- flags
+    st$defer_at <- 2L * st$env_written
+
+    queued <- ls(st$env_queue)
+    suspend_move(
+        setdiff(queued, suspend_needed(st)),
+        st$env_queue,
+        st$env_deferred
+    )
+}
+
+# Queues again the deferred environments that an object to be saved turned
+# out to reach. Returns whether there were any.
+suspend_requeue_envs <- function(st) {
+    deferred <- ls(st$env_deferred)
+    if (!length(deferred)) {
+        return(FALSE)
+    }
+    keys <- intersect(deferred, suspend_needed(st))
+    suspend_move(keys, st$env_deferred, st$env_queue)
+    st$env_done <- 0L
+    length(keys) > 0L
+}
+
+suspend_move <- function(keys, from, to) {
+    for (key in keys) {
+        assign(key, from[[key]], envir = to)
+    }
+    rm(list = keys, envir = from)
+}
+
+# What the objects not flagged so far, and the attached environments, reach
+suspend_needed <- function(st) {
+    n <- seq_len(st$n_edges)
+    suspend_reachable(
+        c(setdiff(st$keys, names(suspend_flagged(st))), unlist(st$attached)),
+        split(st$edge_to[n], st$edge_from[n])
+    )
 }
 
 suspend_write_env <- function(st, key, env) {
