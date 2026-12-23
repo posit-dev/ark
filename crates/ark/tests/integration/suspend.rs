@@ -399,6 +399,113 @@ f <- local({ inner <- df; function() inner })
     );
 }
 
+/// A value that is an error is not a failure to read it
+#[test]
+fn test_suspend_error_values() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly(
+        r#"
+err <- tryCatch(stop("x"), error = identity)
+delayedAssign("bad", stop("unreadable"))
+"#,
+    );
+
+    let complete = suspend_session(&frontend, &dir);
+    assert_eq!(complete.skipped.len(), 1);
+    assert_eq!(complete.skipped[0].name, "bad");
+
+    reset_session(&frontend);
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert_eq!(eval(&frontend, "conditionMessage(err)"), "[1] \"x\"");
+}
+
+/// Pointers that packages create again, or don't need, don't exclude the
+/// objects that hold them. The same pointers elsewhere do.
+#[test]
+fn test_suspend_harmless_pointers() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly(
+        r#"
+ptr <- stats:::C_rnorm$address
+map <- fastmap::fastmap()
+map$set("k", 2)
+graph <- list(list2env(list(igraph = ptr, myid = "id")))
+not_graph <- list(list2env(list(igraph = stats:::C_runif$address)))
+response <- structure(
+    list(content = "ok", handle = structure(ptr, class = "curl_handle")),
+    class = "response"
+)
+handle <- list(handle = structure(ptr, class = "curl_handle"))
+with_connection <- function(close) {
+    con <- file(tempfile(), "w")
+    if (close) close(con)
+    function() "ok"
+}
+closed <- with_connection(TRUE)
+open <- with_connection(FALSE)
+closed_con <- textConnection("a")
+close(closed_con)
+"#,
+    );
+
+    let complete = suspend_session(&frontend, &dir);
+    let mut skipped: Vec<_> = complete.skipped.iter().map(|skip| &skip.name).collect();
+    skipped.sort();
+    assert_eq!(skipped, vec![
+        "closed_con",
+        "handle",
+        "not_graph",
+        "open",
+        "ptr"
+    ]);
+
+    reset_session(&frontend);
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert_eq!(eval(&frontend, "map$get(\"k\")"), "[1] 2");
+    assert_eq!(eval(&frontend, "graph[[1]]$myid"), "[1] \"id\"");
+    assert_eq!(eval(&frontend, "response$content"), "[1] \"ok\"");
+    assert_eq!(eval(&frontend, "closed()"), "[1] \"ok\"");
+}
+
+/// S4 methods for generics of other packages dispatch after a restore
+#[test]
+fn test_restore_s4_methods() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly(
+        r#"
+setClass("SuspendNum", contains = "numeric")
+setMethod("+", signature("SuspendNum", "SuspendNum"), function(e1, e2) "plus")
+setMethod("summary", "SuspendNum", function(object, ...) "summary")
+num <- new("SuspendNum", 1)
+"#,
+    );
+
+    let complete = suspend_session(&frontend, &dir);
+    assert!(complete.skipped.is_empty());
+
+    // Take the methods out of the tables of their generics, as in a new
+    // process
+    ark::suspend::testing_unsuspend();
+    drain(&frontend);
+    frontend.execute_request_invisibly("methods::cacheMetaData(globalenv(), FALSE)");
+    assert_eq!(eval(&frontend, "is.character(num + num)"), "[1] FALSE");
+    reset_session(&frontend);
+
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert!(reply.warnings.is_empty());
+    assert_eq!(eval(&frontend, "num + num"), "[1] \"plus\"");
+    assert_eq!(eval(&frontend, "summary(num)"), "[1] \"summary\"");
+}
+
 #[test]
 fn test_suspend_cancel() {
     let frontend = DummyArkFrontend::lock();
@@ -1594,6 +1701,37 @@ fn test_restore_namespaces() {
     assert_eq!(eval(&frontend, "isNamespaceLoaded('R6')"), "[1] TRUE");
     assert_eq!(eval(&frontend, "'package:R6' %in% search()"), "[1] FALSE");
     drain(&frontend);
+}
+
+/// Warnings from loading packages, like "built under R version", don't show up
+/// in the user's next command
+#[test]
+fn test_restore_package_warnings() {
+    let frontend = DummyArkFrontend::lock();
+    let dir = tempdir();
+
+    frontend.execute_request_invisibly("invisible(loadNamespace('R6')); library(splines); x <- 1");
+    suspend_session(&frontend, &dir);
+
+    reset_session(&frontend);
+    frontend.execute_request_invisibly(
+        r#"
+unloadNamespace("R6")
+detach("package:splines", unload = TRUE)
+setHook(packageEvent("R6", "onLoad"), function(...) warning("load warning"))
+setHook(packageEvent("splines", "attach"), function(...) warning("attach warning"))
+"#,
+    );
+    let (_, reply) = restore(&frontend, RestoreAction::Prepare, Some(&dir), None);
+    assert_eq!(reply.status, Status::Ok);
+    assert!(reply.warnings.is_empty());
+
+    // Panics on stream output
+    assert_eq!(eval(&frontend, "isNamespaceLoaded('R6')"), "[1] TRUE");
+    assert_eq!(
+        eval(&frontend, "'package:splines' %in% search()"),
+        "[1] TRUE"
+    );
 }
 
 #[test]

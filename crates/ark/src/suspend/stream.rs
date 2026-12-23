@@ -341,10 +341,11 @@ unsafe extern "C-unwind" fn ps_suspend_address(x: SEXP) -> anyhow::Result<SEXP> 
     Ok(RObject::from(address).sexp)
 }
 
-/// For an external pointer: whether its address is null or `R_NilValue`, and
-/// the external pointers in its tag and protected slots. Such pointers lose
-/// nothing when saved. data.table's self-reference is one, and its protected
-/// slot holds a pointer back to the table.
+/// For an external pointer: whether its address is null or `R_NilValue`, the
+/// external pointers in its tag and protected slots, and its tag if that is a
+/// symbol. Pointers with such an address lose nothing when saved. data.table's
+/// self-reference is one, and its protected slot holds a pointer back to the
+/// table.
 #[harp::register]
 unsafe extern "C-unwind" fn ps_suspend_extptr_info(x: SEXP) -> anyhow::Result<SEXP> {
     if r_typeof(x) != EXTPTRSXP {
@@ -359,13 +360,17 @@ unsafe extern "C-unwind" fn ps_suspend_extptr_info(x: SEXP) -> anyhow::Result<SE
         .filter(|slot| r_typeof(*slot) == EXTPTRSXP)
         .collect();
 
-    let out = RObject::from(Rf_allocVector(VECSXP, 2));
+    let out = RObject::from(Rf_allocVector(VECSXP, 3));
     SET_VECTOR_ELT(out.sexp, 0, Rf_ScalarLogical(is_null as i32));
     let list = RObject::from(Rf_allocVector(VECSXP, inner.len() as R_xlen_t));
     for (i, ptr) in inner.into_iter().enumerate() {
         SET_VECTOR_ELT(list.sexp, i as R_xlen_t, ptr);
     }
     SET_VECTOR_ELT(out.sexp, 1, list.sexp);
+    let tag = R_ExternalPtrTag(x);
+    if r_typeof(tag) == SYMSXP {
+        SET_VECTOR_ELT(out.sexp, 2, tag);
+    }
     Ok(out.sexp)
 }
 
@@ -387,8 +392,8 @@ unsafe extern "C-unwind" fn ps_suspend_forced_values(bindings: SEXP) -> anyhow::
 /// of `x` by their sentinel environments, so `x` is written with references
 /// to them. `values` are the global objects and `sentinels` their sentinels,
 /// `NULL` for those that can't be referred to. Also drops the pointers readr
-/// attaches to its data frames. `x` itself is not modified: lists on the way
-/// to a change are shallow copies.
+/// attaches to its data frames, and httr to its responses. `x` itself is not
+/// modified: lists on the way to a change are shallow copies.
 #[harp::register]
 unsafe extern "C-unwind" fn ps_suspend_share(
     x: SEXP,
@@ -458,6 +463,18 @@ impl Share {
         if r_inherits(x, "data.frame") && r_typeof(Rf_getAttrib(x, problems)) == EXTPTRSXP {
             let copy = copy.get_or_insert_with(|| RObject::from(Rf_shallow_duplicate(x)));
             Rf_setAttrib(copy.sexp, problems, R_NilValue);
+        }
+
+        // The curl handle that made the request. The response is complete
+        // without it.
+        if kind == VECSXP && r_inherits(x, "response") {
+            for i in 0..Rf_xlength(x) {
+                let elt = VECTOR_ELT(x, i);
+                if r_typeof(elt) == EXTPTRSXP && r_inherits(elt, "curl_handle") {
+                    let copy = copy.get_or_insert_with(|| RObject::from(Rf_shallow_duplicate(x)));
+                    SET_VECTOR_ELT(copy.sexp, i, R_NilValue);
+                }
+            }
         }
 
         copy

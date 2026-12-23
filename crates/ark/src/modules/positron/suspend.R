@@ -127,14 +127,18 @@ suspend_save_begin <- function(dir, compress) {
 
         key <- suspend_failed_key(name)
         if (is.null(key)) {
-            value <- tryCatch(
-                get(name, envir = global, inherits = FALSE),
-                error = function(err) err
+            # Not told apart by class: the value itself can be an error
+            err <- tryCatch(
+                {
+                    value <- get(name, envir = global, inherits = FALSE)
+                    NULL
+                },
+                error = identity
             )
-            if (inherits(value, "error")) {
+            if (!is.null(err)) {
                 key <- suspend_failed_key(name)
                 if (is.null(key)) {
-                    st$failed[[name]] <- conditionMessage(value)
+                    st$failed[[name]] <- conditionMessage(err)
                     next
                 }
             }
@@ -200,6 +204,10 @@ suspend_save_object <- function(st, i) {
     path <- file.path(st$dir, "objects", paste0(key, ".rds"))
 
     value <- st$values[[i]]
+    # Also when closed, like the check before a suspend
+    if (inherits(value, "connection")) {
+        st$flags[[key]] <- "externalptr"
+    }
     if (!st$active[[i]]) {
         value <- suspend_share(st, value)
     }
@@ -216,7 +224,7 @@ suspend_save_object <- function(st, i) {
 }
 
 # `x` with the large global objects inside its lists replaced by their
-# sentinels, and without readr's pointers
+# sentinels, and without the pointers of readr and httr
 suspend_share <- function(st, x) {
     .ps.Call("ps_suspend_share", x, st$values, st$sentinels, 65536L)
 }
@@ -275,6 +283,11 @@ suspend_env_contents <- function(st, env) {
         .Internal(getVarsFromFrame(vars[!is_active], env, FALSE))
     )
 
+    ptr <- suspend_revived_pointer(env, bindings)
+    if (!is.null(ptr)) {
+        assign(suspend_address(ptr), TRUE, envir = st$harmless)
+    }
+
     aliases <- list()
     for (name in names(bindings)) {
         # Not bound to a variable first, which would force a promise, and fail
@@ -287,8 +300,14 @@ suspend_env_contents <- function(st, env) {
             if (is.null(.ps.Call("ps_suspend_pending_key", env, name))) {
                 next
             }
-            value <- tryCatch(get(name, envir = env), error = function(err) err)
-            if (inherits(value, "error")) {
+            err <- tryCatch(
+                {
+                    value <- get(name, envir = env)
+                    NULL
+                },
+                error = identity
+            )
+            if (!is.null(err)) {
                 bindings[[name]] <- NULL
                 next
             }
@@ -323,6 +342,34 @@ suspend_env_contents <- function(st, env) {
     )
 }
 
+# The external pointer in `env` that its package creates again when it finds
+# it null, or `NULL`. fastmap's is a cache of its keys, also inside cachem,
+# memoise and shiny objects. igraph's is a cache of the graph.
+suspend_revived_pointer <- function(env, bindings) {
+    name <- if (
+        "key_idx_map" %in%
+            names(bindings) &&
+            identical(environmentName(parent.env(env)), "fastmap")
+    ) {
+        "key_idx_map"
+    } else if (all(c("igraph", "myid") %in% names(bindings))) {
+        "igraph"
+    }
+    if (!is.null(name) && typeof(bindings[[name]]) == "externalptr") {
+        bindings[[name]]
+    }
+}
+
+# Whether `id`, the pointer that identifies a connection, is of a closed one
+suspend_connection_closed <- function(id) {
+    for (i in getAllConnections()) {
+        if (identical(attr(getConnection(i), "conn_id"), id)) {
+            return(FALSE)
+        }
+    }
+    TRUE
+}
+
 suspend_save_hook <- function(st, x) {
     if (is.environment(x)) {
         key <- st$sentinel_keys[[suspend_address(x)]]
@@ -346,6 +393,12 @@ suspend_save_hook <- function(st, x) {
             return(NULL)
         }
         if (exists(suspend_address(x), envir = st$harmless, inherits = FALSE)) {
+            return(NULL)
+        }
+        if (
+            identical(info[[3]], quote(connection)) &&
+                suspend_connection_closed(x)
+        ) {
             return(NULL)
         }
     }
@@ -788,7 +841,25 @@ suspend_prepare <- function(dir) {
         }
     }
 
-    warnings
+    c(warnings, suspend_activate_methods())
+}
+
+# S4 methods defined in the global environment are found only once they are
+# in the tables of their generics. Must come before any dispatch on the
+# restored classes, which would cache another method.
+suspend_activate_methods <- function() {
+    if (!any(startsWith(ls(globalenv(), all.names = TRUE), ".__T__"))) {
+        return(character())
+    }
+    tryCatch(
+        {
+            methods::cacheMetaData(globalenv(), TRUE)
+            character()
+        },
+        error = function(err) {
+            sprintf("Can't restore S4 methods: %s", conditionMessage(err))
+        }
+    )
 }
 
 # A set of object files with their own `envs.rdb`. `info` has the
@@ -896,14 +967,7 @@ suspend_restore_process <- function(state, st, attached) {
     if (compatible) {
         for (ns in names(state$namespaces)) {
             lib <- c(state$namespaces[[ns]], .libPaths())
-            ok <- suppressPackageStartupMessages(
-                tryCatch(
-                    loadNamespace(ns, lib.loc = lib),
-                    error = function(err) {
-                        NULL
-                    }
-                )
-            )
+            ok <- suspend_load_quietly(loadNamespace(ns, lib.loc = lib))
             if (is.null(ok)) {
                 warnings <- c(
                     warnings,
@@ -931,12 +995,7 @@ suspend_restore_process <- function(state, st, attached) {
             next
         }
         pkg <- sub("^package:", "", entry)
-        ok <- suppressPackageStartupMessages(
-            tryCatch(
-                library(pkg, character.only = TRUE),
-                error = function(err) NULL
-            )
-        )
+        ok <- suspend_load_quietly(library(pkg, character.only = TRUE))
         if (is.null(ok)) {
             warnings <- c(
                 warnings,
@@ -956,6 +1015,14 @@ suspend_restore_process <- function(state, st, attached) {
     }
 
     warnings
+}
+
+# The value of `expr`, which loads a package, or `NULL` if that fails. The
+# user saw its messages and warnings before the suspend.
+suspend_load_quietly <- function(expr) {
+    suppressWarnings(suppressPackageStartupMessages(
+        tryCatch(expr, error = function(err) NULL)
+    ))
 }
 
 suspend_same_minor <- function(saved, current) {
