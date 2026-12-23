@@ -143,8 +143,9 @@ current_plot_id <- function() {
     }
 
     # Replay the plot with the specified device.
+    # `reloadPkgs` loads the packages of a recording restored from a suspend
     with_graphics_device(path, width, height, pixel_ratio, format, unit, {
-        suppressWarnings(grDevices::replayPlot(recording))
+        suppressWarnings(grDevices::replayPlot(recording, reloadPkgs = TRUE))
     })
 
     # Return path to generated plot file.
@@ -585,6 +586,30 @@ add_recording <- function(id, recording) {
 # Called when a plot comm is closed by the frontend
 remove_recording <- function(id) {
     RECORDINGS[[id]] <<- NULL
+}
+
+# The IDs of the recordings, oldest first
+recording_ids <- function() {
+    as.character(names(RECORDINGS))
+}
+
+# Replays the recording `id` on the Ark device, opening it if needed. Like
+# `.ps.graphics.replay_quietly()`, discards all output.
+replay_on_device <- function(id) {
+    devices <- grDevices::dev.list()
+    index <- devices[names(devices) == ARK_GRAPHICS_DEVICE_NAME]
+    if (length(index)) {
+        grDevices::dev.set(index[[1]])
+    } else {
+        .ark.graphics.device()
+    }
+
+    utils::capture.output(
+        suppressMessages(suppressWarnings(
+            grDevices::replayPlot(get_recording(id), reloadPkgs = TRUE)
+        ))
+    )
+    invisible(NULL)
 }
 
 render_directory <- function() {

@@ -89,6 +89,7 @@ url.workspace = true
 uuid.workspace = true
 walkdir.workspace = true
 yaml-rust2.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 ark = { workspace = true, features = ["testing"] }

@@ -45,6 +45,7 @@ pub mod srcref;
 pub mod start;
 pub mod startup;
 pub mod strings;
+pub mod suspend;
 pub mod sys;
 pub mod thread;
 pub mod timeout;

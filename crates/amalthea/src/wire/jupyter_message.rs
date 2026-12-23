@@ -56,6 +56,14 @@ use crate::wire::originator::Originator;
 use crate::wire::shutdown_reply::ShutdownReply;
 use crate::wire::shutdown_request::ShutdownRequest;
 use crate::wire::status::KernelStatus;
+use crate::wire::suspend::RestoreComplete;
+use crate::wire::suspend::RestoreProgress;
+use crate::wire::suspend::RestoreReply;
+use crate::wire::suspend::RestoreRequest;
+use crate::wire::suspend::SuspendComplete;
+use crate::wire::suspend::SuspendProgress;
+use crate::wire::suspend::SuspendReply;
+use crate::wire::suspend::SuspendRequest;
 use crate::wire::wire_message::WireMessage;
 
 /// Represents a Jupyter message
@@ -118,6 +126,10 @@ pub enum Message {
     InterruptRequest(JupyterMessage<InterruptRequest>),
     ShutdownReply(JupyterMessage<ShutdownReply>),
     ShutdownRequest(JupyterMessage<ShutdownRequest>),
+    SuspendReply(JupyterMessage<SuspendReply>),
+    SuspendRequest(JupyterMessage<SuspendRequest>),
+    RestoreReply(JupyterMessage<RestoreReply>),
+    RestoreRequest(JupyterMessage<RestoreRequest>),
     // Registration
     HandshakeRequest(JupyterMessage<HandshakeRequest>),
     HandshakeReply(JupyterMessage<HandshakeReply>),
@@ -131,6 +143,10 @@ pub enum Message {
     DisplayData(JupyterMessage<DisplayData>),
     UpdateDisplayData(JupyterMessage<UpdateDisplayData>),
     Welcome(JupyterMessage<Welcome>),
+    SuspendProgress(JupyterMessage<SuspendProgress>),
+    SuspendComplete(JupyterMessage<SuspendComplete>),
+    RestoreProgress(JupyterMessage<RestoreProgress>),
+    RestoreComplete(JupyterMessage<RestoreComplete>),
     // IOPub/Shell
     CommMsg(JupyterMessage<CommWireMsg>),
     CommOpen(JupyterMessage<CommOpen>),
@@ -167,6 +183,14 @@ impl TryFrom<&Message> for WireMessage {
             Message::DebugEvent(msg) => WireMessage::try_from(msg),
             Message::DebugReply(msg) => WireMessage::try_from(msg),
             Message::DebugRequest(msg) => WireMessage::try_from(msg),
+            Message::SuspendRequest(msg) => WireMessage::try_from(msg),
+            Message::SuspendReply(msg) => WireMessage::try_from(msg),
+            Message::SuspendProgress(msg) => WireMessage::try_from(msg),
+            Message::SuspendComplete(msg) => WireMessage::try_from(msg),
+            Message::RestoreRequest(msg) => WireMessage::try_from(msg),
+            Message::RestoreReply(msg) => WireMessage::try_from(msg),
+            Message::RestoreProgress(msg) => WireMessage::try_from(msg),
+            Message::RestoreComplete(msg) => WireMessage::try_from(msg),
             Message::ExecuteReply(msg) => WireMessage::try_from(msg),
             Message::ExecuteReplyException(msg) => WireMessage::try_from(msg),
             Message::ExecuteRequest(msg) => WireMessage::try_from(msg),
@@ -274,6 +298,30 @@ impl TryFrom<&WireMessage> for Message {
         if kind == DebugReply::message_type() {
             return Ok(Message::DebugReply(JupyterMessage::try_from(msg)?));
         }
+        if kind == SuspendRequest::message_type() {
+            return Ok(Message::SuspendRequest(JupyterMessage::try_from(msg)?));
+        }
+        if kind == SuspendReply::message_type() {
+            return Ok(Message::SuspendReply(JupyterMessage::try_from(msg)?));
+        }
+        if kind == SuspendProgress::message_type() {
+            return Ok(Message::SuspendProgress(JupyterMessage::try_from(msg)?));
+        }
+        if kind == SuspendComplete::message_type() {
+            return Ok(Message::SuspendComplete(JupyterMessage::try_from(msg)?));
+        }
+        if kind == RestoreRequest::message_type() {
+            return Ok(Message::RestoreRequest(JupyterMessage::try_from(msg)?));
+        }
+        if kind == RestoreReply::message_type() {
+            return Ok(Message::RestoreReply(JupyterMessage::try_from(msg)?));
+        }
+        if kind == RestoreProgress::message_type() {
+            return Ok(Message::RestoreProgress(JupyterMessage::try_from(msg)?));
+        }
+        if kind == RestoreComplete::message_type() {
+            return Ok(Message::RestoreComplete(JupyterMessage::try_from(msg)?));
+        }
         if kind == DebugRequest::message_type() {
             return Ok(Message::DebugRequest(JupyterMessage::try_from(msg)?));
         }
@@ -376,6 +424,14 @@ impl Message {
             Self::InputRequest(msg) => msg.parent_header.as_ref(),
             Self::DebugReply(msg) => msg.parent_header.as_ref(),
             Self::DebugRequest(msg) => msg.parent_header.as_ref(),
+            Self::SuspendRequest(msg) => msg.parent_header.as_ref(),
+            Self::SuspendReply(msg) => msg.parent_header.as_ref(),
+            Self::SuspendProgress(msg) => msg.parent_header.as_ref(),
+            Self::SuspendComplete(msg) => msg.parent_header.as_ref(),
+            Self::RestoreRequest(msg) => msg.parent_header.as_ref(),
+            Self::RestoreReply(msg) => msg.parent_header.as_ref(),
+            Self::RestoreProgress(msg) => msg.parent_header.as_ref(),
+            Self::RestoreComplete(msg) => msg.parent_header.as_ref(),
             Self::InterruptReply(msg) => msg.parent_header.as_ref(),
             Self::InterruptRequest(msg) => msg.parent_header.as_ref(),
             Self::ShutdownReply(msg) => msg.parent_header.as_ref(),

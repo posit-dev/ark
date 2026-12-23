@@ -12,6 +12,7 @@ use amalthea::language::shell_handler::ShellHandler;
 use amalthea::socket::comm::CommSocket;
 use amalthea::wire::complete_reply::CompleteReply;
 use amalthea::wire::complete_request::CompleteRequest;
+use amalthea::wire::exception::Exception;
 use amalthea::wire::execute_reply::ExecuteReply;
 use amalthea::wire::execute_request::ExecuteRequest;
 use amalthea::wire::history_reply::HistoryReply;
@@ -40,6 +41,7 @@ use harp::object::RObject;
 use harp::ParseResult;
 use log::*;
 use serde_json::json;
+use stdext::result::ResultExt;
 
 use crate::ark_comm::ArkComm;
 use crate::console::KernelInfo;
@@ -143,7 +145,7 @@ impl ShellHandler for Shell {
                 commit: Some(String::from(crate::BUILD_GIT_HASH)),
             }),
         };
-        let mut supported_features = vec![String::from("debugger")];
+        let mut supported_features = vec![String::from("debugger"), String::from("suspend")];
         if matches!(kernel_info.session_mode, SessionMode::Notebook) {
             supported_features.push(String::from("proactive breakpoints"));
         }
@@ -192,6 +194,20 @@ impl ShellHandler for Shell {
         req: &ExecuteRequest,
     ) -> crossbeam::channel::Receiver<amalthea::Result<ExecuteReply>> {
         let (response_tx, response_rx) = unbounded::<amalthea::Result<ExecuteReply>>();
+
+        // After a completed suspend, the state on disk must stay current
+        if crate::suspend::is_suspended() {
+            let error = Exception {
+                ename: String::from("SessionSuspended"),
+                evalue: String::from("The session is suspended"),
+                traceback: vec![],
+            };
+            response_tx
+                .send(Err(amalthea::Error::ShellErrorExecuteReply(error, 0)))
+                .log_err();
+            return response_rx;
+        }
+
         let mut req_clone = req.clone();
         req_clone.code = convert_line_endings(&req_clone.code, LineEnding::Posix);
         if let Err(err) = self.r_request_tx.send(RRequest::ExecuteCode(
