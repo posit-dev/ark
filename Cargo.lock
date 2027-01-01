@@ -2732,7 +2732,7 @@ dependencies = [
  "rand 0.10.4",
  "rustc-hash",
  "salsa",
- "salsa-macros",
+ "salsa-macros 0.29.0",
  "serde",
  "serde_json",
  "stacker",
@@ -3570,7 +3570,7 @@ dependencies = [
  "rayon",
  "rustc-hash",
  "salsa-macro-rules",
- "salsa-macros",
+ "salsa-macros 0.28.7",
  "smallvec",
  "thin-vec",
  "tracing",
@@ -3587,6 +3587,17 @@ name = "salsa-macros"
 version = "0.28.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4eee1f33b33ff39441c4d5487e442fd7347b0505030ee69b1bb7c79c2a6a1d79"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "salsa-macros"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9e2f7463b4cc9ad89004b8eccdc195960ed65a68605858a9f40ba0438311c62"
 dependencies = [
  "proc-macro2",
  "quote",
