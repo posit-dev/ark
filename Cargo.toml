@@ -139,7 +139,7 @@ unicode-width = "0.2.2"
 ureq = "3.3.0"
 url = "2.5.8"
 uuid = { version = "1.23.1", features = ["v4"] }
-walkdir = "2"
+walkdir = "3"
 windows-sys ="0.61.2"
 winsafe = { version = "0.0.29", features = ["advapi", "kernel", "shell"] }
 xdg = "3.0.0"
