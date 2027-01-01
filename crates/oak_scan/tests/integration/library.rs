@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(windows)]
+use std::process::Command;
 
 use aether_path::FilePath;
 use oak_db::DbInputs;
@@ -29,6 +31,25 @@ fn write_package(dir: &Path, name: &str, r_files: &[(&str, &str)]) {
     for (basename, contents) in r_files {
         fs::write(dir.join("R").join(basename), contents).unwrap();
     }
+}
+
+/// Link the directory `link` to `target` the way renv does: a symlink on Unix.
+#[cfg(unix)]
+fn link_dir(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// Link the directory `link` to `target` the way renv does: a junction on
+/// Windows. Unlike symlinks, junctions don't need a special privilege.
+#[cfg(windows)]
+fn link_dir(target: &Path, link: &Path) {
+    let output = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
 }
 
 #[test]
@@ -63,14 +84,13 @@ fn test_scan_library_discovers_package() {
     assert_eq!(packages[0].version(&db), &Some("1.0.0".to_string()),);
 }
 
-#[cfg(unix)]
 #[test]
-fn test_scan_library_discovers_symlinked_package() {
+fn test_scan_library_discovers_linked_package() {
     // renv libraries link each package directory into a global cache
     let cache = tempfile::tempdir().unwrap();
     let lib = tempfile::tempdir().unwrap();
     write_package(&cache.path().join("targets"), "targets", &[]);
-    std::os::unix::fs::symlink(cache.path().join("targets"), lib.path().join("targets")).unwrap();
+    link_dir(&cache.path().join("targets"), &lib.path().join("targets"));
     let mut db = OakDatabase::new();
 
     db.set_library_paths(&[lib.path().to_path_buf()]);
