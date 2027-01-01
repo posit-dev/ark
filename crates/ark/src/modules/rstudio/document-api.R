@@ -96,13 +96,9 @@ convert_position <- function(ps_pos) {
     )
 }
 
+# Convert the selection to a one-based range for asRangeList().
 selection_as_range <- function(ps_sel) {
-    c(
-        ps_sel$start$line,
-        ps_sel$start$character,
-        ps_sel$end$line,
-        ps_sel$end$character
-    )
+    c(convert_position(ps_sel$start), convert_position(ps_sel$end))
 }
 
 #' @export
