@@ -35,7 +35,6 @@ oak_semantic = { workspace = true, features = ["salsa"] }
 rand = { workspace = true, optional = true }
 rustc-hash.workspace = true
 salsa.workspace = true
-salsa-macros.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 stacker.workspace = true
