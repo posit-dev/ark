@@ -213,7 +213,7 @@ dependencies = [
  "biome_line_index",
  "biome_text_size",
  "dissimilar",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "memchr",
  "tower-lsp-server",
 ]
@@ -465,7 +465,7 @@ dependencies = [
  "home",
  "indexmap 2.15.0",
  "insta",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "libc",
  "libr",
  "log",
@@ -1833,7 +1833,7 @@ dependencies = [
  "ctor",
  "embed-resource",
  "harp_macros",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "libc",
  "libloading",
  "libr",
@@ -2329,9 +2329,9 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
 dependencies = [
  "either",
 ]
@@ -2800,7 +2800,7 @@ dependencies = [
  "libc",
  "log",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2931,7 +2931,7 @@ dependencies = [
  "anyhow",
  "biome_rowan",
  "biome_text_size",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "oak_core",
  "oak_index_vec",
