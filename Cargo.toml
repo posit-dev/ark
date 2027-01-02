@@ -73,7 +73,7 @@ home = "0.5.12"
 ignore = "0.4.23"
 indexmap = "2.14.0"
 insta = "1.47.2"
-itertools = "0.15.0"
+itertools = "0.16.0"
 libc = "0.2.186"
 libloading = "0.9.0"
 libr = { path = "crates/libr" }
@@ -82,7 +82,7 @@ memchr = "2.7.4"
 mime_guess = "2.0.5"
 mutatis = { version = "0.5.4", features = ["check"] }
 nix = { version = "0.32", features = ["fs", "poll", "process", "signal"] }
-notify = "8.2.0"
+notify = "9.0.0"
 oak_cache = { path = "crates/oak_cache" }
 oak_core = { path = "crates/oak_core" }
 oak_db = { path = "crates/oak_db" }
@@ -108,8 +108,7 @@ reqwest-middleware = "0.5.1"
 reqwest-retry = "0.9.1"
 rust-embed = "8.11.0"
 rustc-hash = "2.1.2"
-salsa = { version = "0.28.0", features = ["compact_str"] }
-salsa-macros = "0.28.0"
+salsa = { version = "0.29.0", features = ["compact_str"] }
 scraper = "0.29.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["preserve_order"] }
@@ -139,8 +138,8 @@ unicode-width = "0.2.2"
 ureq = "3.3.0"
 url = "2.5.8"
 uuid = { version = "1.23.1", features = ["v4"] }
-walkdir = "2"
-windows-sys ="0.61.2"
+walkdir = "3"
+windows-sys ="0.101.0"
 winsafe = { version = "0.0.29", features = ["advapi", "kernel", "shell"] }
 xdg = "3.0.0"
 yaml-rust2 = "0.13"
