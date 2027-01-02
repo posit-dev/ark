@@ -699,14 +699,21 @@ impl<'ts_query> TsQuery<'ts_query> {
 
 pub(crate) struct AllCaptures<'tree, 'query, 'contents> {
     query: &'query tree_sitter::Query,
-    matches_iter: tree_sitter::QueryMatches<'query, 'tree, &'contents [u8], &'contents [u8]>,
-    current_captures_iter: Option<std::slice::Iter<'query, tree_sitter::QueryCapture<'tree>>>,
+    matches_iter:
+        tree_sitter::QueryMatches<'query, 'tree, 'static, &'contents [u8], &'contents [u8]>,
+    current_captures_iter: Option<std::vec::IntoIter<tree_sitter::QueryCapture<'tree>>>,
 }
 
 impl<'tree, 'query, 'contents> AllCaptures<'tree, 'query, 'contents> {
     pub(crate) fn new(
         query: &'query tree_sitter::Query,
-        matches_iter: tree_sitter::QueryMatches<'query, 'tree, &'contents [u8], &'contents [u8]>,
+        matches_iter: tree_sitter::QueryMatches<
+            'query,
+            'tree,
+            'static,
+            &'contents [u8],
+            &'contents [u8],
+        >,
     ) -> Self {
         Self {
             query,
@@ -737,7 +744,7 @@ impl<'tree, 'query, 'contents> Iterator for AllCaptures<'tree, 'query, 'contents
             match self.matches_iter.next() {
                 Some(query_match) => {
                     // Set the iterator over the captures of this match as current
-                    self.current_captures_iter = Some(query_match.captures.iter());
+                    self.current_captures_iter = Some(query_match.captures().to_vec().into_iter());
                 },
                 None => {
                     // No more captures and no more matches
